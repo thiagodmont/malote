@@ -16,6 +16,7 @@ struct Mail {
     date: &'static str,
     labels: String,
     unread: bool,
+    thread: i64,
     raw: Vec<u8>,
 }
 
@@ -109,7 +110,7 @@ fn serve(sock: TcpStream, s: Arc<Mutex<State>>) -> std::io::Result<()> {
                 } else {
                     let id = BASE + uid - shift;
                     write!(o, "* 1 FETCH (X-GM-THRID {} X-GM-MSGID {id} X-GM-LABELS ({}) UID {uid} RFC822.SIZE {} INTERNALDATE \"{}\" FLAGS ({}))\r\n",
-                        BASE + 1, m.labels, m.raw.len(), m.date, if m.unread { "" } else { "\\Seen" })?;
+                        BASE + m.thread, m.labels, m.raw.len(), m.date, if m.unread { "" } else { "\\Seen" })?;
                 }
             }
         } else if cmd != "LOGOUT" {
@@ -131,7 +132,7 @@ impl World {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("keychain")).unwrap();
         let mut mail = BTreeMap::new();
-        let mut add = |uid, date, labels: &str, raw| mail.insert(uid, Mail { date, labels: labels.into(), unread: false, raw });
+        let mut add = |uid, date, labels: &str, raw| mail.insert(uid, Mail { date, labels: labels.into(), unread: false, thread: 1, raw });
         add(1, "05-Jan-2025 10:00:00 +0000", "\"\\\\Inbox\" Work", crlf(
             "From: Amazon <orders@amazon.com>\nTo: me@gmail.com\nCc: Ana <ana@x.com>\nSubject: Your invoice\nMessage-ID: <1@a>\nMIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=B\n\n--B\nContent-Type: text/plain\n\nTotal 42 dollars\nFrom here on\n--B\nContent-Type: application/pdf\nContent-Disposition: attachment; filename=\"../../evil.pdf\"\nContent-Transfer-Encoding: base64\n\nUERGIQ==\n--B--\n"));
         // 03:00 UTC on 1 February is still 31 January in New York.
@@ -162,6 +163,8 @@ impl World {
             .env_remove("MALOTE_APP_PASSWORD")
             .env_remove("MALOTE_VAULT_PASSWORD")
             .env_remove("MALOTE_NO_TOUCH_ID")
+            .env_remove("MALOTE_TEST_SCREEN")
+            .env("HOME", &self.dir)
             .env("MALOTE_TEST_TOUCHID", self.dir.join("no-touch-id"))
             .env("TZ", "America/New_York");
         c
@@ -199,6 +202,18 @@ impl World {
         w.ok(&["auth", "login", "me@gmail.com"]);
         w.ok(&["sync"]);
         w
+    }
+    /// Press keys in 'malote inbox' or 'malote favorite' and return the last screen. See src/screen.rs.
+    fn screen(&self, args: &[&str], keys: &str) -> String {
+        let mut c = self.command(args);
+        c.env("MALOTE_APP_PASSWORD", PASSWORD).env("MALOTE_VAULT_PASSWORD", VAULT_PASSWORD).env("MALOTE_TEST_SCREEN", keys);
+        let r = World::finish(c, "");
+        assert_eq!(r.code, 0, "{keys}\n{}{}", r.out, r.err);
+        r.out
+    }
+    fn deliver(&self, uid: i64, thread: i64, date: &'static str, labels: &str, unread: bool, raw: &str) {
+        let labels = labels.split(' ').filter(|l| !l.is_empty()).map(|l| format!("\"\\\\{l}\"")).collect::<Vec<_>>().join(" ");
+        self.s.lock().unwrap().mail.insert(uid, Mail { date, labels, unread, thread, raw: crlf(raw) });
     }
     fn ids(&self, args: &[&str]) -> Vec<i64> {
         let r = self.ok(&[&["--json", "search"], args].concat()).json();
@@ -380,9 +395,131 @@ fn the_inbox_follows_gmail() {
     assert_eq!(w.ids(&[]), [4, 3, 2, 1]);
 
     // New mail arrives with its state.
-    w.s.lock().unwrap().mail.insert(5, Mail { date: "22-Dec-2026 10:00:00 +0000", labels: "\"\\\\Inbox\"".into(), unread: true, raw: b"Subject: new\r\n\r\nx".to_vec() });
+    w.s.lock().unwrap().mail.insert(5, Mail { date: "22-Dec-2026 10:00:00 +0000", labels: "\"\\\\Inbox\"".into(), unread: true, thread: 1, raw: b"Subject: new\r\n\r\nx".to_vec() });
     w.ok(&["sync"]);
     assert_eq!(now(), [vec![5], vec![], vec![5], vec![1]]);
+}
+
+/// An inbox to look at. Today is not known here, so all dates are old.
+fn mailbox(name: &str) -> World {
+    let w = World::new(name);
+    w.s.lock().unwrap().mail.clear();
+    let link = format!("https://click.example.com/{}", "x".repeat(80));
+    w.deliver(1, 1, "01-Feb-2025 15:00:00 +0000", "Sent", false, "From: Me <me@gmail.com>\nTo: Ana <ana@x.com>\nSubject: Contract\n\nCan you send it?\n");
+    w.deliver(2, 1, "02-Feb-2025 15:04:00 +0000", "Inbox Starred", false, &format!(
+        "From: Ana <ana@x.com>\nTo: me@gmail.com, Bruno <b@x.com>\nSubject: Contract\nMIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=B\n\n--B\n\nHere it is: <{link}>\n\n\n> Can you\n> send\n> it?\n--B\nContent-Type: application/pdf\nContent-Disposition: attachment; filename=\"contract.pdf\"\n\nPDF!\n--B--\n"));
+    w.deliver(3, 3, "03-Feb-2025 15:00:00 +0000", "Inbox", true, "From: Evil\u{1b}[31m <e@x.com>\nSubject: \u{1b}]0;title\u{7} \u{202e}hidden \u{9b}2J\n\n\u{1b}[2Jbody \u{1b}[?1049l end\n");
+    w.deliver(4, 4, "04-Feb-2025 15:00:00 +0000", "Inbox", true, &format!("From: 日本 <j@x.com>\nSubject: 👩‍💻 日本語\n\n{}", "A long line of text 日本語 👍🏽. ".repeat(200)));
+    w.deliver(5, 5, "05-Feb-2025 15:00:00 +0000", "", false, "From: old@x.com\nSubject: archived\n\nx\n");
+    w.ok(&["auth", "login", "me@gmail.com"]);
+    w
+}
+
+#[test]
+fn reading_mail_on_the_screen() {
+    let w = mailbox("screen");
+    let line = |screen: &str, n: usize| screen.lines().nth(n).unwrap_or_default().to_string();
+    // It opens before there is any mail, and fills when the sync brings some.
+    assert!(w.screen(&["inbox"], "90x20").contains("Checking Gmail"));
+    let s = w.screen(&["inbox"], "90x20 sync");
+    assert!(line(&s, 0).contains("[Inbox]") && line(&s, 0).contains("1 of 3 · synced just now"), "{s}");
+    assert!(line(&s, 2).starts_with("▌ ● ☆ 日本") && line(&s, 2).ends_with("2/4/25"), "{s}");
+    assert!(line(&s, 3).contains("● ☆ Evil") && line(&s, 3).contains("hidden"), "{s}");
+    assert!(line(&s, 4).contains("  ★ me, Ana  2") && line(&s, 4).contains("Contract - Here it is") && line(&s, 4).contains("[1 file]"), "{s}");
+    assert!(!s.contains("archived"));
+
+    // An open email, next to the list or alone.
+    for size in ["120x40", "60x40"] {
+        let s = w.screen(&["inbox"], &format!("{size} down down enter"));
+        for part in ["← back", "2 emails", "Contract  ★", "Ana <ana@x.com>", "to me, Bruno · Sun, Feb 2, 2025, 10:04 AM", "Files: contract.pdf (1 KB)",
+                     "Here it is: [link: click.example.com]", "… 3 quoted lines", "Can you send it?"] {
+            assert!(s.contains(part), "{part}\n{s}");
+        }
+        assert_eq!(s.contains("Evil"), size == "120x40", "{s}");
+    }
+    assert!(w.screen(&["inbox"], "120x40 down down enter t").contains("> send"));
+    assert!(w.screen(&["inbox"], "120x40 down down enter left").contains("Contract - Here"));
+    assert!(w.screen(&["inbox"], "120x40 enter n n p").contains("Evil[31m <e@x.com>"));
+    let (top, end) = (w.screen(&["inbox"], "60x20 enter"), w.screen(&["inbox"], "60x20 enter end down"));
+    assert!(top.contains("· 0%") && end.contains("· 100%") && !end.contains("j@x.com"), "{top}{end}");
+
+    // Opening removes the dot here. Gmail still says unread, and so does the next sync.
+    assert!(line(&w.screen(&["inbox"], "90x20 enter esc"), 2).starts_with("▌   ☆ 日本"));
+    assert!(line(&w.screen(&["inbox"], "90x20 enter esc r sync"), 2).starts_with("▌ ● ☆ 日本"));
+    assert_eq!(w.ids(&["label:unread"]), [4, 3]);
+
+    // Mouse, the other view, and searching.
+    assert!(w.screen(&["inbox"], "90x20 30,4").contains("contract.pdf"));
+    assert!(w.screen(&["inbox"], "120x20 30,4 60,2").contains("Contract - Here"));
+    for (args, keys) in [("inbox", "tab"), ("inbox", "12,0"), ("favorite", ""), ("starred", "tab tab")] {
+        let s = w.screen(&[args], &format!("90x20 {keys}"));
+        assert!(line(&s, 0).contains("[Favorites]") && line(&s, 0).contains("1 of 1") && line(&s, 2).contains("Contract"), "{s}");
+    }
+    let s = w.screen(&["inbox"], "90x20 / from:evil enter");
+    assert!(line(&s, 0).contains("1 of 1 for \"from:evil\"") && line(&s, 2).contains("Evil"), "{s}");
+    assert!(w.screen(&["inbox", "from:ana"], "90x20").contains("1 of 1 for"));
+    assert!(w.screen(&["inbox"], "90x20 / nothing enter").contains("Nothing matches"));
+    assert!(w.screen(&["inbox"], "90x20 / nothing enter esc").contains("1 of 3"));
+    let s = w.screen(&["inbox"], "90x20 / color:red enter");
+    assert!(line(&s, 0).contains("1 of 3") && line(&s, 19).contains("color"), "a mistake is explained: {s}");
+
+    // Files, and Gmail's own page.
+    assert!(w.screen(&["inbox"], "120x40 down down enter a").contains("Saved 1 file in"));
+    let file = w.dir.join("contract.pdf");
+    assert_eq!(std::fs::read(&file).unwrap(), b"PDF!");
+    #[cfg(target_os = "macos")]
+    assert!(Command::new("/usr/bin/xattr").args(["-p", "com.apple.quarantine"]).arg(&file).output().unwrap().status.success());
+    assert!(w.screen(&["inbox"], "150x20 down down o").contains(&format!("authuser=me@gmail.com#all/{:x}", BASE + 1)));
+
+    // Any size works, and no control character ever comes through.
+    let mut sizes = String::from("90x20");
+    for width in (0..130).step_by(3) {
+        sizes += &format!(" {width}x{} down", 1 + width * 7 % 31);
+    }
+    for keys in ["enter", "end enter t end", "tab enter", "?", "/ x"] {
+        let s = w.screen(&["inbox"], &sizes.replacen(' ', &format!(" {keys} "), 1));
+        assert!(!s.chars().any(|c| c != '\n' && (c.is_control() || c == '\u{202e}')), "{s:?}");
+    }
+}
+
+#[test]
+fn the_screen_works_without_gmail() {
+    let w = mailbox("offline");
+    w.ok(&["sync"]);
+    let old = w.vault().join("sync.json");
+    std::fs::write(&old, std::fs::read_to_string(&old).unwrap().replace("\"last_complete\": 1", "\"last_complete\": ")).unwrap();
+    w.s.lock().unwrap().login_reply = Some("TAG NO [UNAVAILABLE] Temporary System Error");
+    let s = w.screen(&["inbox"], "120x20 sync");
+    assert!(s.contains("1 of 3") && s.contains("days") && s.contains("Could not check Gmail: ") && s.contains("Temporary"), "{s}");
+    w.s.lock().unwrap().login_reply = None;
+
+    // What changes in Gmail shows up without losing the place.
+    let s = w.screen(&["inbox"], "120x20 sync down");
+    assert!(s.lines().nth(3).unwrap().starts_with("▌ ● ☆ Evil"), "{s}");
+    w.deliver(6, 6, "06-Feb-2025 15:00:00 +0000", "Inbox", true, "From: new@x.com\nSubject: just arrived\n\nx\n");
+    let s = w.screen(&["inbox"], "120x20 down r sync");
+    assert!(s.contains("2 of 4") || s.contains("3 of 4"), "{s}");
+    assert!(s.lines().find(|l| l.starts_with('▌')).unwrap().contains("Evil") && s.contains("just arrived"), "{s}");
+}
+
+#[test]
+fn scripts_get_a_list_of_the_inbox() {
+    let w = mailbox("list");
+    w.ok(&["sync"]);
+    let ids = |args: &[&str]| -> Vec<i64> {
+        w.ok(&[args, &["--json"]].concat()).json()["messages"].as_array().unwrap().iter()
+            .map(|m| m["id"].as_str().unwrap().parse::<i64>().unwrap() - BASE).collect()
+    };
+    assert_eq!(ids(&["inbox"]), [4, 3, 2]);
+    assert_eq!(ids(&["inbox", "from:evil OR from:ana"]), [3, 2]);
+    assert_eq!(ids(&["inbox", "-label:unread"]), [2]);
+    assert_eq!(ids(&["inbox", "--limit", "1", "--offset", "1"]), [3]);
+    assert_eq!(ids(&["favorite"]), [2]);
+    // Not a terminal, so it does not wait for keys even without --json, and does not use the network.
+    let n = w.s.lock().unwrap().commands.len();
+    assert_eq!(w.ok(&["inbox"]).out.lines().count(), 3);
+    assert_eq!(w.s.lock().unwrap().commands.len(), n);
+    assert_eq!(w.run(&["inbox", "a) OR (b"]).code, 2);
 }
 
 #[test]
@@ -611,7 +748,7 @@ fn status_tells_the_truth_about_the_last_sync() {
     assert_eq!(s["last_complete_sync"], good["last_complete_sync"]);
     assert!(w.ok(&["status"]).out.contains("Temporary System Error"));
     w.s.lock().unwrap().login_reply = None;
-    w.s.lock().unwrap().mail.insert(5, Mail { date: "22-Dec-2026 10:00:00 +0000", labels: "".into(), unread: false, raw: b"Subject: new\r\n\r\nx".to_vec() });
+    w.s.lock().unwrap().mail.insert(5, Mail { date: "22-Dec-2026 10:00:00 +0000", labels: "".into(), unread: false, thread: 1, raw: b"Subject: new\r\n\r\nx".to_vec() });
     w.s.lock().unwrap().drop.insert(5);
     assert_eq!(w.run(&["sync"]).code, 5);
     let s = status();

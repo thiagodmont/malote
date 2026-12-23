@@ -14,6 +14,9 @@ const META_BATCH: usize = 500;
 /// Ask for about this many bytes of mail at a time.
 const BODY_BATCH: i64 = 20_000_000;
 
+/// Gmail allows about 2.5 GB a day.
+pub const MAX_MB: u32 = 2000;
+
 pub struct Options {
     pub gmail_query: Option<String>,
     pub max_mb: u32,
@@ -51,7 +54,6 @@ fn download_all(vault: &Vault, account: &str, password: &str, o: &Options, say: 
     let old: Option<String> =
         db.query_row("SELECT max(value) FROM state WHERE key = 'uidvalidity'", [], |r| r.get(0))?;
     if old.as_ref() != Some(&validity) {
-        let _writing = store::writing();
         db.execute("UPDATE messages SET uid = NULL", [])?;
         db.execute("INSERT OR REPLACE INTO state VALUES('uidvalidity', ?)", [&validity])?;
     }
@@ -80,7 +82,6 @@ fn download_all(vault: &Vault, account: &str, password: &str, o: &Options, say: 
         let metas = imap.fetch_meta(batch)?;
         t.failed += batch.len().saturating_sub(metas.len());
         let mut wanted: HashMap<i64, (Meta, PathBuf)> = HashMap::new();
-        let writing = store::writing();
         let tx = db.unchecked_transaction()?;
         for m in metas {
             let known: Option<String> =
@@ -98,7 +99,6 @@ fn download_all(vault: &Vault, account: &str, password: &str, o: &Options, say: 
             }
         }
         tx.commit()?;
-        drop(writing);
         download(vault, &db, &mut imap, wanted, i64::from(o.max_mb) * 1_000_000, &mut t, say)?;
         if t.stopped {
             break;
@@ -110,7 +110,6 @@ fn download_all(vault: &Vault, account: &str, password: &str, o: &Options, say: 
     if complete {
         follow(true)?;
     }
-    let _writing = store::writing();
     db.execute("INSERT INTO sync_runs VALUES(?,?,?,?,?)",
         params![started, o.gmail_query, t.saved as i64, t.bytes, complete])?;
     let total: i64 = db.query_row("SELECT count(*) FROM messages", [], |r| r.get(0))?;
@@ -142,7 +141,6 @@ fn download(vault: &Vault, db: &rusqlite::Connection, imap: &mut Client,
         }
         let bodies = imap.fetch_bodies(&chunk)?;
         let mut got = 0;
-        let writing = store::writing();
         let tx = db.unchecked_transaction()?;
         // The text index is much faster when ids only go up.
         let mut arrived: Vec<_> =
@@ -157,7 +155,6 @@ fn download(vault: &Vault, db: &rusqlite::Connection, imap: &mut Client,
         }
         store::sync_folders(arrived.iter().map(|((_, path), _)| path))?;
         tx.commit()?;
-        drop(writing);
         t.saved += got;
         t.failed += chunk.len() - got;
         say(&format!("  {} saved, {} MB", t.saved, t.bytes / 1_000_000));

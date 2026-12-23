@@ -77,13 +77,6 @@ pub enum KeyPlace {
 /// In the Keychain, what follows this is the key locked with Touch ID, not the key itself.
 const TOUCH_ID: &str = "touch-id ";
 
-/// Held while the database changes. Whoever ends the program while a sync runs in the background takes it
-/// first: a write cut in half could only be repaired by the next sync, and until then nothing could be read.
-pub fn writing() -> std::sync::MutexGuard<'static, ()> {
-    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    WRITING.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -279,6 +272,13 @@ impl Vault {
         self.new_touch.set(true);
     }
 
+    /// The same open vault, for another thread.
+    pub fn another(&self) -> Result<Vault> {
+        let v = Vault::new(self.dir.clone());
+        let _ = v.key.set(Key::from_hex(&self.key()?.to_hex()).expect("it was a key"));
+        Ok(v)
+    }
+
     pub fn uses_touch_id(&self) -> Result<bool> {
         let saved = keychain::load(keychain::VAULT, &self.need_info()?.id)?;
         Ok(saved.is_some_and(|s| s.starts_with(TOUCH_ID)))
@@ -437,10 +437,29 @@ impl Vault {
             let m = format!("no mail in {} yet. Run 'malote auth login', then 'malote sync'.", self.dir.display());
             return Err(Error::new(Kind::NotFound, m));
         }
-        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        configure(&db, self.key()?)?;
+        let open = || -> Result<Connection> {
+            let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            configure(&db, self.key()?)?;
+            Ok(db)
+        };
+        let mut db = open()?;
+        // A sync that was stopped in the middle of a write left its journal. Only a connection that can
+        // write is able to undo that write.
+        if db.query_row("PRAGMA user_version", [], |_| Ok(())).is_err_and(|e| e.sqlite_error_code() == Some(rusqlite::ErrorCode::ReadOnly)) {
+            drop(db);
+            drop(self.write()?);
+            db = open()?;
+        }
         check_version(&db)?;
         Ok(db)
+    }
+
+    /// Make an empty index if there is none, so that the first sync can be watched.
+    pub fn prepare(&self) -> Result<()> {
+        if !self.db_path().exists() {
+            self.write()?;
+        }
+        Ok(())
     }
 
     pub fn write(&self) -> Result<Connection> {
@@ -545,7 +564,6 @@ impl Vault {
         let mut changes: Vec<(i64, bool)> = gone.map(|(id, _)| (id, false)).chain(new.map(|(id, _)| (id, true))).collect();
         changes.sort_unstable_by(|a, b| b.cmp(a)); // newest first
         for some in changes.chunks(200) {
-            let _writing = writing();
             let tx = db.unchecked_transaction()?;
             for (id, add) in some {
                 let sql = if *add { "INSERT INTO labels VALUES(?, ?)" } else { "DELETE FROM labels WHERE message_id = ? AND label = ?" };
@@ -649,4 +667,35 @@ pub fn insert(db: &Connection, id: i64, meta: Option<&Meta>, path: &str, raw: &[
     db.prepare_cached("INSERT INTO search(rowid, subject, sender, recipients, body) VALUES(?,?,?,?,?)")?
         .execute(params![id, p.subject, sender, to, p.body + &names])?;
     set_labels(db, id, meta.map_or(&[], |m| m.labels.as_slice()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_write_cut_in_half_is_undone() {
+        let dir = std::env::temp_dir().join(format!("malote-journal-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let v = Vault::new(dir.join("a"));
+        v.create("me@gmail.com", "correct horse battery").unwrap();
+        let db = v.write().unwrap();
+        db.execute_batch("INSERT INTO state VALUES('x', 'before')").unwrap();
+        // Without 'synchronous' the journal counts from the start, as it does while a real write ends.
+        db.execute_batch("PRAGMA synchronous = OFF; PRAGMA cache_size = 5; BEGIN; UPDATE state SET value = 'after'").unwrap();
+        for i in 0..3000 {
+            db.execute("INSERT INTO labels VALUES(?, ?)", params![i, "x".repeat(200)]).unwrap();
+        }
+        // What is on disk now is what is left when the program is killed here.
+        make_dir(&dir.join("b")).unwrap();
+        for f in ["vault.json", "vault.db", "vault.db-journal"] {
+            fs::copy(dir.join("a").join(f), dir.join("b").join(f)).unwrap();
+        }
+        let left = Vault::new(dir.join("b"));
+        left.key.set(Key::from_hex(&v.key().unwrap().to_hex()).unwrap()).ok().unwrap();
+        let get = |sql: &str| left.read().unwrap().query_row(sql, [], |r| r.get::<_, String>(0)).unwrap();
+        assert_eq!(get("SELECT value FROM state"), "before");
+        assert_eq!(get("SELECT CAST(count(*) AS TEXT) FROM labels"), "0");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

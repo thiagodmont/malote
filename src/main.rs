@@ -8,12 +8,13 @@ mod error;
 mod imap;
 mod parse;
 mod query;
+mod screen;
 mod store;
 mod sync;
 mod touch;
 
 use clap::Parser;
-use cli::{Auth, Cli, Command, OnOff, VaultCommand};
+use cli::{Auth, Cli, Command, Mailbox, OnOff, VaultCommand};
 use commands::Output;
 use error::{usage, Error, Kind, Result};
 use serde_json::json;
@@ -87,6 +88,8 @@ fn run(cli: Cli) -> Result<(Output, Option<Error>)> {
             return Ok((Output { text, json: r }, after));
         }
         Command::Status => commands::status(&v, &account(&v)?, place(&v)?)?,
+        Command::Inbox(m) => mailbox(&v, screen::View::Inbox, m, cli.json)?,
+        Command::Favorite(m) => mailbox(&v, screen::View::Favorites, m, cli.json)?,
         Command::Search { query, last, limit, offset, explain } => {
             commands::search(&v, &query, last.last, limit, offset, explain)?
         }
@@ -103,6 +106,17 @@ fn run(cli: Cli) -> Result<(Output, Option<Error>)> {
         Command::Help { command } => commands::help(&command)?,
     };
     Ok((out, None))
+}
+
+/// The screen for a person, or a list for a script.
+fn mailbox(v: &Vault, view: screen::View, m: Mailbox, as_json: bool) -> Result<Output> {
+    query::parse(&m.query)?;
+    if !as_json && screen::wanted() {
+        return Ok(Output { text: screen::run(v, &account(v)?, view, &m.query)?, json: json!(null) });
+    }
+    let label = format!("label:{}", view.label().to_lowercase());
+    let query = if m.query.trim().is_empty() { label } else { format!("{label} ({})", m.query) };
+    commands::search(v, &query, None, m.limit, m.offset, false)
 }
 
 fn account(v: &Vault) -> Result<String> {
