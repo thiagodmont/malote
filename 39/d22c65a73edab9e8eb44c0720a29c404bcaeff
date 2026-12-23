@@ -1,0 +1,25 @@
+skills/malote/SKILL.md
+  s_d3f002458440a2::t_f4640d92aea3f0 1-110
+src/main.rs
+  s_d3f002458440a2::t_5a1b3ca44168b0 374-397
+AGENTS.md
+  s_d3f002458440a2::t_9b0fbf1a0a3476 47,67,72-73
+README.md
+  s_d3f002458440a2::t_ce6ad5224383d3 83-94
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "39d22c65a73edab9e8eb44c0720a29c404bcaeff",
+  "prompts": {},
+  "sessions": {
+    "s_d3f002458440a2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "dea80fc1-9e16-45e9-8da6-e6ba83342913",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Thiago M. Dolabella <thiago.dmont@gmail.com>"
+    }
+  }
+}
