@@ -1,0 +1,49 @@
+src/commands.rs
+  s_d3f002458440a2::t_07bc3e37154e3d 435-446
+  s_d3f002458440a2::t_a87195dfdd1eae 517
+src/cli.rs
+  s_d3f002458440a2::t_a87195dfdd1eae 23,63-76,305-329,377
+  s_d3f002458440a2::t_07bc3e37154e3d 59,366-376
+  s_d3f002458440a2::t_6ec830d6d5b39b 330
+src/main.rs
+  s_d3f002458440a2::t_a87195dfdd1eae 18,64,69-72,75-76,111,237,254
+  s_d3f002458440a2::t_07bc3e37154e3d 12,23,65-68,73-74,77-79,236,238-253,255-256,260-270
+tests/cli.rs
+  s_d3f002458440a2::t_a87195dfdd1eae 812,817,830,840-841,846-848,854,860,865,877
+  s_d3f002458440a2::t_cd0534b21b1c4f 789-811,813-816,818-829,831-839,842-845,849-853,855-859,861-864,866-876,878-883
+scripts/formula.sh
+  s_d3f002458440a2::t_07bc3e37154e3d 67
+src/screen.rs
+  s_d3f002458440a2::t_07bc3e37154e3d 570
+src/store.rs
+  s_d3f002458440a2::t_07bc3e37154e3d 275-277
+src/settings.rs
+  s_d3f002458440a2::t_07bc3e37154e3d 2-3,5-30,32,34-36,74-81,83-92,94-118
+  s_d3f002458440a2::t_a87195dfdd1eae 1,4,31,33,37-73,82,93
+AGENTS.md
+  s_d3f002458440a2::t_c972181e35c0b3 13-14,38
+CHANGELOG.md
+  s_d3f002458440a2::t_6445526229cef8 3-9
+Cargo.lock
+  s_d3f002458440a2::t_bca6c90632a999 418
+Cargo.toml
+  s_d3f002458440a2::t_7d19916f760431 3
+README.md
+  s_d3f002458440a2::t_0800446a78071b 45,52-66,155
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a5141abd974bc4afbddd5630ddf520bd233db550",
+  "prompts": {},
+  "sessions": {
+    "s_d3f002458440a2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "dea80fc1-9e16-45e9-8da6-e6ba83342913",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Thiago M. Dolabella <thiago.dmont@gmail.com>"
+    }
+  }
+}
