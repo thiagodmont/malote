@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 270" role="img" aria-labelledby="t">
+  <title id="t">A chubby mailbag with a padlock, cheeks full of letters, looking away as if it had not eaten your inbox</title>
+  <g stroke="#3b2414" stroke-width="5" stroke-linejoin="round" stroke-linecap="round">
+    <!-- letters sticking out of the top -->
+    <g fill="#fffaf0">
+      <g transform="rotate(-24 108 58)"><rect x="72" y="28" width="72" height="50" rx="5"/><path d="M74 32l34 25 34-25" fill="none"/></g>
+      <g transform="rotate(20 196 56)"><rect x="160" y="26" width="72" height="50" rx="5"/><path d="M162 30l34 25 34-25" fill="none"/></g>
+      <g transform="rotate(-3 152 40)"><rect x="116" y="10" width="72" height="56" rx="5"/><path d="M118 14l34 27 34-27" fill="none"/><circle cx="152" cy="42" r="9" fill="#e5484d"/></g>
+    </g>
+    <!-- feet and arms -->
+    <path d="M116 246v12M184 246v12" fill="none" stroke="#9a6430" stroke-width="9"/>
+    <path d="M98 262h26M176 262h26" stroke="#9a6430" stroke-width="10"/>
+    <!-- hands behind the back -->
+    <path d="M48 176C14 182 10 214 44 226M252 176c34 6 38 38 4 50" fill="none" stroke="#9a6430" stroke-width="9"/>
+    <!-- the bag -->
+    <path d="M96 84C70 104 34 132 34 182c0 44 40 68 116 68s116-24 116-68c0-50-36-78-62-98z" fill="#d99a4e"/>
+    <path d="M52 206c10 24 46 36 98 36s88-12 98-36c4 24-34 42-98 42s-104-18-98-42z" fill="#b97b35" stroke="none"/>
+    <path d="M90 62c18 9 102 9 120 0 4 10-2 20-10 26-24 8-76 8-100 0-8-6-14-16-10-26z" fill="#e8b36c"/>
+    <path d="M97 87c26 9 80 9 106 0" fill="none" stroke="#7a1f2b" stroke-width="9"/>
+    <!-- eyes looking away -->
+    <circle cx="118" cy="133" r="21" fill="#fff"/><circle cx="178" cy="133" r="21" fill="#fff"/>
+    <circle cx="129" cy="126" r="8" fill="#3b2414" stroke="none"/><circle cx="189" cy="126" r="8" fill="#3b2414" stroke="none"/>
+    <path d="M98 106c10-8 24-9 34-4M164 98c12-7 26-5 34 4" fill="none"/>
+    <!-- full cheeks -->
+    <g fill="#f0a08c" stroke="none" opacity=".85"><ellipse cx="82" cy="172" rx="17" ry="12"/><ellipse cx="214" cy="172" rx="17" ry="12"/></g>
+    <path d="M66 158c-6 16 2 30 18 32M230 158c6 16-2 30-18 32" fill="none"/>
+    <!-- the last letter, half eaten -->
+    <path d="M112 174c14 8 58 8 72 0" fill="none"/>
+    <g transform="rotate(7 150 190)"><path d="M122 176h56v29c0 3-2 5-5 5h-46c-3 0-5-2-5-5z" fill="#fffaf0"/><path d="M124 208l20-17M176 208l-20-17" fill="none" stroke-width="4"/></g>
+    <!-- the padlock -->
+    <g transform="translate(206 200) rotate(-10)"><path d="M8 14V6a11 11 0 0 1 22 0v8" fill="none" stroke-width="6"/><rect width="38" height="30" y="13" rx="6" fill="#f5c542"/><circle cx="19" cy="25" r="4" fill="#3b2414" stroke="none"/><path d="M19 27v7" stroke-width="4"/></g>
+  </g>
+</svg>
