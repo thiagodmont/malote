@@ -1,0 +1,40 @@
+src/main.rs
+  s_d3f002458440a2::t_0ab49e534d4224 1,266,281
+src/touch.rs
+  s_d3f002458440a2::t_0ab49e534d4224 1-2,11-18,21-33,36-46,48,50-53,56-65,67-72,77,82,90-106
+  s_d3f002458440a2::t_db5b5c9517ea2d 107
+AGENTS.md
+  s_d3f002458440a2::t_0ab49e534d4224 39,51
+tests/cli.rs
+  s_d3f002458440a2::t_0ab49e534d4224 221,223
+.github/workflows/release.yml
+  s_d3f002458440a2::t_0ab49e534d4224 24
+build.rs
+  s_d3f002458440a2::t_0ab49e534d4224 1-35
+scripts/smoke.sh
+  s_d3f002458440a2::t_0ab49e534d4224 14,37-42,44-45,47
+.cargo/config.toml
+  s_d3f002458440a2::t_0ab49e534d4224 1-3
+src/store.rs
+  s_d3f002458440a2::t_0ab49e534d4224 18,59,158,271-272,324-327
+scripts/package.sh
+  s_d3f002458440a2::t_0ab49e534d4224 3,30-33,35
+touchid/touchid.swift
+  s_d3f002458440a2::t_0ab49e534d4224 1-93
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c2c98008bdef08e08387372c34d14db066cc336c",
+  "prompts": {},
+  "sessions": {
+    "s_d3f002458440a2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "dea80fc1-9e16-45e9-8da6-e6ba83342913",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Thiago M. Dolabella <thiago.dmont@gmail.com>"
+    }
+  }
+}
