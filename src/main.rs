@@ -371,6 +371,20 @@ mod tests {
         }
     }
 
+    /// People copy what the README shows.
+    #[test]
+    fn the_readme_is_true() {
+        let mut commands = 0;
+        for block in include_str!("../README.md").split("```sh\n").skip(1) {
+            for line in block.split("```").next().unwrap().lines().filter(|l| l.starts_with("malote ")) {
+                let line = line.split("  #").next().unwrap().trim_end();
+                Cli::try_parse_from(split(line)).unwrap_or_else(|x| panic!("{line}\n{x}"));
+                commands += 1;
+            }
+        }
+        assert!(commands >= 20, "only {commands} commands");
+    }
+
     /// Agents copy what the skill shows, so its commands and queries must work.
     #[test]
     fn the_skill_is_true() {
