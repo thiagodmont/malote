@@ -3,6 +3,7 @@
 # With DEVELOPER_ID set, a macOS binary must be signed with one.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+repo=$PWD
 
 target=${1:?usage: scripts/smoke.sh TARGET}
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
@@ -44,6 +45,15 @@ case $target in
       grep -q "^Authority=Developer ID Application: " <<< "$info" || fail "not signed with a Developer ID"
       grep -q "^Timestamp=" <<< "$info" || fail "the signature has no timestamp"
     fi
+    # The Swift part is in there and answers. The mail is made up, and no window may appear.
+    cp -R "$repo/tests/vault-0.1.0" "$tmp/vault"
+    code=0
+    said=$(MALOTE_VAULT_PASSWORD="correct horse battery" MALOTE_NO_TOUCH_ID=1 ./malote --vault "$tmp/vault" vault touch-id on 2>&1) || code=$?
+    case $code in
+      1) grep -q "Touch ID does not work here: .\{10\}" <<< "$said" || fail "Touch ID: $said" ;; # a Mac without it
+      3) grep -q "MALOTE_NO_TOUCH_ID is set" <<< "$said" || fail "Touch ID: $said" ;;
+      *) fail "turning Touch ID on gave exit code $code: $said" ;;
+    esac
     if otool -L malote | tail -n +2 | grep -vE '^\s+(/usr/lib/|/System/)'; then fail "needs the libraries above"; fi
     ;;
   *-linux-gnu)

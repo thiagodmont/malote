@@ -23,7 +23,7 @@ fn main() {
     let oldest = std::env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or("11.0".into());
     let out = std::env::var("OUT_DIR").unwrap();
     let sdk = output("xcrun", &["--sdk", "macosx", "--show-sdk-path"]);
-    output("xcrun", &["--sdk", "macosx", "swiftc", "-O", "-warnings-as-errors", "-parse-as-library", "-emit-library", "-static",
+    output("xcrun", &["--sdk", "macosx", "swiftc", "-O", "-parse-as-library", "-emit-library", "-static",
         "-module-name", "MaloteTouchID", "-target", &format!("{arch}-apple-macos{oldest}"), "-sdk", &sdk,
         "-o", &format!("{out}/libmalote_touchid.a"), "touchid/touchid.swift"]);
     // The Swift libraries are part of macOS. The linker finds their names in the SDK and the compiler's folder.

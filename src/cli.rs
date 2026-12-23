@@ -230,7 +230,8 @@ pub enum Auth {
             3. The first time, choose a vault password. It encrypts the saved mail, and opens your\n\
             \x20  backups on another computer. Nobody can recover it, so keep it in a safe place",
         after_help = "Examples:\n  malote auth login me@gmail.com\n  malote auth login me@gmail.com --password-stdin\n\n\
-            Only this command and 'malote vault' ask questions.\nJSON: {account, stored_in, vault_key_in}"
+            Only this command and 'malote vault' ask questions in the terminal. With Touch ID on, any\n\
+            command that reads mail can show its window.\nJSON: {account, stored_in, vault_key_in}"
     )]
     Login {
         /// Gmail address. Asked for if missing
