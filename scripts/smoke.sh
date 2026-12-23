@@ -36,6 +36,9 @@ case $target in
     codesign --verify --strict malote
     info=$(codesign -dv --verbose=2 malote 2>&1)
     grep -qx "Identifier=dev.thiagodmont.malote" <<< "$info" || fail "wrong identifier"
+    grep -qE '^CodeDirectory .*flags=0x[0-9a-f]+\([a-z,-]*runtime' <<< "$info" || fail "no hardened runtime"
+    entitlements=$(codesign -d --entitlements - malote 2> /dev/null)
+    [ -z "$entitlements" ] || fail "it has entitlements, which can weaken the hardened runtime"
     if [ -n "${MACOS_SIGNING_IDENTITY:-}" ]; then
       grep -q "^Authority=Developer ID Application: " <<< "$info" || fail "not signed with a Developer ID"
       grep -q "^Timestamp=" <<< "$info" || fail "the signature has no timestamp"

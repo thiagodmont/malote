@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# Make the release archive for one target from a finished `cargo build --release --target TARGET`.
+# Make the release archive for one target, from a finished `cargo build --release --target TARGET` or
+# from a FOLDER that holds malote and THIRD-PARTY-LICENSES.txt. With a FOLDER no cargo is needed, so
+# the job that has the signing key runs none of the code we build from.
 # macOS binaries are signed with $MACOS_SIGNING_IDENTITY, or ad hoc without it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-target=${1:?usage: scripts/package.sh TARGET}
+target=${1:?usage: scripts/package.sh TARGET [FOLDER]}
+folder=${2:-}
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
 name="malote-$version-$target"
 # The Keychain knows malote by this name and the signing team. Changing it makes macOS ask
@@ -13,15 +16,23 @@ identifier=dev.thiagodmont.malote
 
 rm -rf "dist/$name"
 mkdir -p "dist/$name"
-cp "${CARGO_TARGET_DIR:-target}/$target/release/malote" README.md LICENSE CHANGELOG.md "dist/$name/"
-python3 scripts/licenses.py > "dist/$name/THIRD-PARTY-LICENSES.txt"
+cp README.md LICENSE CHANGELOG.md "dist/$name/"
+if [ -n "$folder" ]; then
+  cp "$folder/malote" "$folder/THIRD-PARTY-LICENSES.txt" "dist/$name/"
+else
+  cp "${CARGO_TARGET_DIR:-target}/$target/release/malote" "dist/$name/"
+  python3 scripts/licenses.py > "dist/$name/THIRD-PARTY-LICENSES.txt"
+fi
+chmod 755 "dist/$name/malote" # artifacts lose it
 
+# The hardened runtime (--options runtime) keeps other programs from loading their code into malote,
+# which macOS would then let read the vault key from the Keychain.
 if [[ $target == *-apple-darwin ]]; then
   if [ -n "${MACOS_SIGNING_IDENTITY:-}" ]; then
-    codesign --force --sign "$MACOS_SIGNING_IDENTITY" --identifier "$identifier" --timestamp "dist/$name/malote"
+    codesign --force --sign "$MACOS_SIGNING_IDENTITY" --identifier "$identifier" --options runtime --timestamp "dist/$name/malote"
   else
     echo "No MACOS_SIGNING_IDENTITY: signed ad hoc, not fit for a release" >&2
-    codesign --force --sign - --identifier "$identifier" "dist/$name/malote"
+    codesign --force --sign - --identifier "$identifier" --options runtime "dist/$name/malote"
   fi
 fi
 

@@ -4,10 +4,12 @@
 # To release: see the end of AGENTS.md. Pushing the tag starts it. On a pull request that changes the
 # release, and when run by hand, it is a dry run: everything but publishing.
 #
-# Secrets:
+# Secrets, kept in the environment "release". Its deployment rule allows only main and v* tags, so a
+# workflow edited on another branch cannot read them:
 #   HOMEBREW_TAP_TOKEN           fine-grained token that can only write the contents of homebrew-tap
 #   MACOS_SIGNING_P12            the Developer ID Application certificate with its private key, exported
-#                                from Keychain Access as .p12: base64 -i cert.p12 | gh secret set MACOS_SIGNING_P12
+#                                from Keychain Access as .p12:
+#                                base64 -i cert.p12 | gh secret set -e release MACOS_SIGNING_P12
 #   MACOS_SIGNING_P12_PASSWORD   the password of that .p12
 #
 # The Developer ID matters: the Keychain knows a program by its signature. Signed ad hoc, macOS would
@@ -66,10 +68,43 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }} && rustup default stable
       - run: cargo test --locked --target ${{ matrix.target }}
       - run: cargo build --locked --release --target ${{ matrix.target }}
+      # The binary and the licences. The macOS ones are signed in the next job.
+      - run: |
+          mkdir unsigned
+          cp "target/${{ matrix.target }}/release/malote" unsigned/
+          python3 scripts/licenses.py > unsigned/THIRD-PARTY-LICENSES.txt
+      - if: runner.os == 'macOS'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-${{ matrix.target }}
+          path: unsigned/
+          if-no-files-found: error
+          retention-days: 7
+      - if: runner.os == 'Linux'
+        run: scripts/package.sh ${{ matrix.target }} unsigned && scripts/smoke.sh ${{ matrix.target }}
+      - if: runner.os == 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archive-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  sign:
+    # The only job with the signing key. It runs no cargo, so nothing we build from can reach the key.
+    needs: build
+    runs-on: macos-latest
+    timeout-minutes: 15
+    # Pull requests and other branches get an environment without secrets, and sign ad hoc.
+    environment: ${{ (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main') && 'release' || 'dry-run' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: unsigned-*
       # A keychain of its own, deleted at the end. The partition list lets codesign use the key without
       # a dialog nobody would answer. Apple's intermediate certificate, pinned, completes the chain.
       - name: The Developer ID certificate, in a temporary keychain
-        if: runner.os == 'macOS' && github.event_name != 'pull_request'
         env:
           P12: ${{ secrets.MACOS_SIGNING_P12 }}
           P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
@@ -103,30 +138,37 @@ jobs:
             echo "::error::MACOS_SIGNING_P12 must hold exactly one valid Developer ID Application identity"; exit 1
           fi
           echo "MACOS_SIGNING_IDENTITY=$ids" >> "$GITHUB_ENV"
-      - run: scripts/package.sh ${{ matrix.target }}
-      - run: scripts/smoke.sh ${{ matrix.target }}
+      - name: Sign and package
+        run: |
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            scripts/package.sh "$target" "unsigned-$target"
+          done
       - name: Delete the temporary keychain
-        if: always() && runner.os == 'macOS'
+        if: always()
         run: |
           kc="$RUNNER_TEMP/signing.keychain-db"
           if [ -f "$kc" ]; then security delete-keychain "$kc"; fi
           rm -f "$RUNNER_TEMP/signing.p12"
+      # Only now does anything we built run in this job.
+      - run: |
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do scripts/smoke.sh "$target"; done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.target }}
+          name: archive-macos
           path: dist/
           if-no-files-found: error
           retention-days: 7
 
   formula:
     # Also in a dry run, so a broken formula is found before the release.
-    needs: build
+    needs: [build, sign]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          pattern: archive-*
           path: dist
           merge-multiple: true
       - run: |
@@ -138,6 +180,7 @@ jobs:
     needs: [check, formula]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    environment: release
     timeout-minutes: 15
     permissions:
       contents: write
@@ -150,6 +193,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          pattern: archive-*
           path: dist
           merge-multiple: true
       # Before anything is published: a release whose formula cannot follow would be half done.
