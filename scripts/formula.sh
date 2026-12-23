@@ -44,7 +44,6 @@ $intel_linux
 
   def install
     bin.install "malote"
-    libexec.install "libexec/malote" if OS.mac? # the Touch ID helper
     doc.install "THIRD-PARTY-LICENSES.txt"
   end
 
@@ -72,7 +71,6 @@ $intel_linux
   test do
     assert_equal "malote #{version}", shell_output("#{bin}/malote --version").strip
     ENV["MALOTE_DIR"] = testpath/"mail"
-    assert_predicate libexec/"malote", :executable? if OS.mac?
     assert_match "malote auth login", shell_output("#{bin}/malote search invoice 2>&1", 4)
   end
 end

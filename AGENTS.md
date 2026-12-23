@@ -36,7 +36,7 @@ cargo clippy --all-targets
 | `src/crypt.rs` | Encryption and the vault password |
 | `src/parse.rs` | Email to text |
 | `src/auth.rs` | Keychain |
-| `src/touch.rs`, `touchid/` | Touch ID, and the Swift program that talks to the security chip |
+| `src/touch.rs`, `touchid/`, `build.rs` | Touch ID: the Swift part that talks to the security chip |
 | `tests/cli.rs` | Runs the program against a fake Gmail |
 | `scripts/` | What the release workflow runs. All of it also works on your computer |
 
@@ -48,6 +48,7 @@ Rules:
 - Mail reaches the disk only encrypted, except for `export` and `--save-attachments`.
 - `vault.json` and the `.mail` and `.meta` files are the source of truth. `vault.db` must always be
   rebuildable from them.
+- `src/touch.rs` has the only unsafe code, one call into Swift. Add no more.
 - With Touch ID on, the key is in the Keychain only while a touch lasts. No command may read mail without it,
   and what changes the protection itself needs a new touch.
 - `tests/vault-0.1.0` was made by 0.1.0. Never change it: every version must open it.

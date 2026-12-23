@@ -15,7 +15,7 @@ use crate::imap::Meta;
 use crate::{parse, touch};
 use rusqlite::{functions::FunctionFlags, params, Connection, OpenFlags};
 use serde_json::{json, Value};
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
@@ -56,6 +56,7 @@ const FORMAT: u64 = 1;
 pub struct Vault {
     pub dir: PathBuf,
     key: OnceCell<Key>,
+    new_touch: Cell<bool>,
 }
 
 /// The content of vault.json.
@@ -154,7 +155,7 @@ fn open_key(info: &Info, password: &str) -> Result<Key> {
 
 impl Vault {
     pub fn new(dir: PathBuf) -> Vault {
-        Vault { dir, key: OnceCell::new() }
+        Vault { dir, key: OnceCell::new(), new_touch: Cell::new(false) }
     }
     fn db_path(&self) -> PathBuf {
         self.dir.join("vault.db")
@@ -267,11 +268,8 @@ impl Vault {
 
     /// For changes that outlast the 15 minutes: what the last touch opened is not enough. Without this,
     /// any program could use those minutes to turn the protection off for good.
-    pub fn need_new_touch(&self) -> Result<()> {
-        if self.uses_touch_id()? {
-            keychain::delete(keychain::SESSION, &self.need_info()?.id)?;
-        }
-        Ok(())
+    pub fn need_new_touch(&self) {
+        self.new_touch.set(true);
     }
 
     pub fn uses_touch_id(&self) -> Result<bool> {
@@ -323,8 +321,10 @@ impl Vault {
     }
 
     fn touch(&self, id: &str, locked: &str) -> Result<Key> {
-        if let Some(key) = self.session(id)?.filter(|k| k.id() == id) {
-            return Ok(key);
+        if !self.new_touch.get() {
+            if let Some(key) = self.session(id)?.filter(|k| k.id() == id) {
+                return Ok(key);
+            }
         }
         let hint = |e: Error| Error::new(e.kind, format!("{}\nTo use the vault password instead, run 'malote vault unlock'.", e.message));
         let key = Key::from_hex(&touch::open(locked).map_err(hint)?).filter(|k| k.id() == id)

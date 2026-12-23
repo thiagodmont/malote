@@ -218,9 +218,9 @@ fn fake_touch_id(w: &World) -> PathBuf {
     std::fs::write(&f, format!("#!/bin/sh\n\
         swap() {{ tr 0123456789abcdef fedcba9876543210; }}\n\
         case $1 in\n\
-        available) [ ! -e '{d}/no-sensor' ] || {{ echo 'this Mac has no Secure Enclave' >&2; exit 1; }} ;;\n\
+        available) [ ! -e '{d}/no-sensor' ] || {{ echo 'this Mac has no Secure Enclave'; exit 1; }} ;;\n\
         lock) swap ;;\n\
-        open) echo touch >> '{d}/touches'; [ ! -e '{d}/refuse' ] || {{ echo 'Touch ID was cancelled' >&2; exit 3; }}; swap ;;\n\
+        open) echo touch >> '{d}/touches'; [ ! -e '{d}/refuse' ] || {{ echo 'Touch ID was cancelled'; exit 3; }}; swap ;;\n\
         esac\n")).unwrap();
     std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o700)).unwrap();
     f
