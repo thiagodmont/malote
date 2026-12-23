@@ -1,0 +1,63 @@
+.github/workflows/ci.yml
+  s_519ada39cdb45e::t_3d905a4b421198 1-19
+.github/workflows/release.yml
+  s_519ada39cdb45e::t_ef3a4672904a7a 1-35
+.gitignore
+  s_d3f002458440a2::t_4f3c011b5c846b 1-3
+AGENTS.md
+  s_d3f002458440a2::t_f187b1245a5b2c 1-43
+Cargo.lock
+  s_d3f002458440a2::t_fc9938616c0f92 1-649
+Cargo.toml
+  s_d3f002458440a2::t_0d57c3129e061f 1-36
+LICENSE
+  s_519ada39cdb45e::t_33a094fca1c0fc 1-21
+README.md
+  s_d3f002458440a2::t_4135da71f1b529 1-90
+src/auth.rs
+  s_d3f002458440a2::t_f6d45cf0ce34ec 1-107
+src/cli.rs
+  s_d3f002458440a2::t_522d9d98694c74 1-242
+src/commands.rs
+  s_d3f002458440a2::t_f277e33572f3c5 1-471
+src/error.rs
+  s_d3f002458440a2::t_3e7a997dd43dff 1-67
+src/imap.rs
+  s_d3f002458440a2::t_2869b6ac9b3f08 1-515
+src/main.rs
+  s_d3f002458440a2::t_e0d92181007b9a 1-225
+src/parse.rs
+  s_d3f002458440a2::t_f75fd87439615e 1-98
+src/query.rs
+  s_d3f002458440a2::t_50bf6974bd00df 1-610
+src/store.rs
+  s_d3f002458440a2::t_cefc4b42fbf834 1-288
+src/sync.rs
+  s_d3f002458440a2::t_283d456ff1e859 1-137
+tests/cli.rs
+  s_d3f002458440a2::t_4aad8cc90bd917 1-393
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0b2a6b1809fe12112466b49becea45f4311cb0ee",
+  "prompts": {},
+  "sessions": {
+    "s_519ada39cdb45e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c8b2bbfd-03b0-479b-b5ea-31f37d3ece3d",
+        "model": "unknown"
+      },
+      "human_author": "Thiago M. Dolabella <thiago.dmont@gmail.com>"
+    },
+    "s_d3f002458440a2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "dea80fc1-9e16-45e9-8da6-e6ba83342913",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Thiago M. Dolabella <thiago.dmont@gmail.com>"
+    }
+  }
+}
