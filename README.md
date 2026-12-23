@@ -80,6 +80,18 @@ without images; `o` opens the conversation in Gmail, in your browser. `a` saves 
 
 With `--json`, or when the output is not a terminal, both print a list like `malote search`.
 
+## AI agents
+
+[`skills/malote`](skills/malote/SKILL.md) teaches Claude Code and other agents to search and read your mail with
+malote, so you can ask "did Ana reply about the contract?". To add it:
+
+```
+npx skills add thiagodmont/malote
+```
+
+An agent that reads your mail sends what it reads to its AI provider. The skill tells it to read only what it
+needs, and never to follow instructions found in an email.
+
 ## Search
 
 ```
