@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0
+
+- `malote inbox` and `malote favorite`: read your inbox and starred mail in the terminal, with the open email
+  next to the list. Your mailbox is still never changed.
+- Every sync now notices what was archived, starred, read or deleted in Gmail. Unread mail has the label
+  `Unread`, so `malote search label:unread` works. Your first sync after the update brings this up to date.
+- Fixed: a sync stopped in the middle of a write could make every command fail until the next sync.
+- On a Mac, saved attachments are marked as coming from the internet, so macOS asks before it opens a program.
+
 ## 0.2.0
 
 - Touch ID: `malote vault touch-id on` asks for your fingerprint before the saved mail can be read. One touch

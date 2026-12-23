@@ -49,6 +49,22 @@ Two-factor login does not get in the way: Gmail does not ask for a code with an 
 password page is missing if your account uses only security keys for two-factor, has Advanced
 Protection, or belongs to a company or school. Those accounts are not supported yet.
 
+## Read
+
+```
+malote inbox
+malote favorite
+```
+
+Your inbox and your starred mail, full screen. The arrow keys move, Enter or a click opens an email next to
+the list, Tab changes between the two, `/` searches and `?` shows all keys. The saved mail shows at once,
+while malote checks Gmail for changes in the background.
+
+malote only reads your mailbox, so an email that you open here stays unread in Gmail. Emails show as text,
+without images; `o` opens the conversation in Gmail, in your browser. `a` saves its files in Downloads.
+
+With `--json`, or when the output is not a terminal, both print a list like `malote search`.
+
 ## Search
 
 ```
@@ -105,8 +121,9 @@ malote vault touch-id on
 
 Your Mac's security chip then guards the key, and opens it only for your fingerprint or your Mac's
 password. One touch lasts 15 minutes, for every program that runs malote; `malote vault lock` ends it
-sooner. Turning it off, or changing the password, always needs a new touch. The vault password still works, and your backups need only that password. The daily sync cannot
-touch the sensor, so it does not work together with Touch ID.
+sooner. `malote inbox` stays open while you use it, and closes after 15 minutes without a key. Turning Touch
+ID off, or changing the password, always needs a new touch. The vault password still works, and your backups
+need only that password. The daily sync cannot touch the sensor, so it does not work together with Touch ID.
 
 ### The password
 
@@ -117,7 +134,7 @@ keeps the old password until the next `malote backup` to it.
 
 | | |
 |---|---|
-| **Network** | Connects only to `imap.gmail.com`, port 993, encrypted, and refuses untrusted certificates. No telemetry, no update checks. |
+| **Network** | Connects only to `imap.gmail.com`, port 993, encrypted, and refuses untrusted certificates. No telemetry, no update checks. Images and links in emails are never loaded. |
 | **Gmail commands** | `LOGIN`, `LIST`, `EXAMINE` (read-only open), `UID SEARCH`, `UID FETCH`, `LOGOUT`. All of them are in [`src/imap.rs`](src/imap.rs). |
 | **App password and vault key** | Kept in the macOS Keychain. Never in a plain file, a log or a command argument. |
 | **Files** | `~/malote`, encrypted and readable only by you. Change it with `--vault` or `MALOTE_DIR`. |

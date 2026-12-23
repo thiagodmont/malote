@@ -65,7 +65,7 @@ pub enum Command {
         long_about = "Download new mail. Only what is missing is downloaded, newest first.\n\n\
             Run it daily, or let Homebrew do it: brew services start malote\n\
             A big mailbox takes several runs: exit code 5 means run it again.\n\
-            Mail you delete in Gmail stays in the vault. Spam and Trash are not downloaded.",
+            Mail you delete in Gmail stays in the vault, but leaves the inbox. Spam and Trash are not downloaded.",
         after_help = "Examples:\n  malote sync\n  malote sync --gmail-query 'newer_than:7d'\n  malote sync --refresh-labels\n\n\
             JSON: {matching, saved, failed, bytes, complete, total_in_vault}"
     )]
@@ -76,7 +76,7 @@ pub enum Command {
         /// Stop after about this many MB, to stay under Gmail's daily limit
         #[arg(long, default_value_t = crate::sync::MAX_MB, value_name = "MB")]
         max_mb: u32,
-        /// Also update the labels of mail that is already saved
+        /// Also update your own labels on saved mail. The inbox, stars and unread mail are always updated
         #[arg(long)]
         refresh_labels: bool,
     },
