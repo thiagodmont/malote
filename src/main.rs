@@ -371,6 +371,30 @@ mod tests {
         }
     }
 
+    /// Agents copy what the skill shows, so its commands and queries must work.
+    #[test]
+    fn the_skill_is_true() {
+        let skill = include_str!("../skills/malote/SKILL.md");
+        let mut commands = 0;
+        for block in skill.split("```sh\n").skip(1) {
+            for line in block.split("```").next().unwrap().lines() {
+                let line = line.split("  #").next().unwrap().trim_end();
+                let parsed = Cli::try_parse_from(split(line)).unwrap_or_else(|x| panic!("{line}\n{x}"));
+                assert!(parsed.json, "{line} must show --json");
+                commands += 1;
+            }
+        }
+        let table = skill.split("| Query | Finds |").nth(1).unwrap().split("\n\n").next().unwrap();
+        let cells = table.lines().filter_map(|l| l.strip_prefix("| `")?.split(" | ").next());
+        let queries: Vec<&str> = cells.flat_map(|c| c.trim_end_matches('`').split("`, `")).collect();
+        for q in &queries {
+            query::parse(q).unwrap_or_else(|x| panic!("{q}\n{x}"));
+        }
+        assert!(commands >= 6 && queries.len() >= 18, "{commands} commands, {} queries", queries.len());
+        let version = env!("CARGO_PKG_VERSION");
+        assert!(skill.contains(&format!("covers {version};")), "check the skill against {version}, then change its version");
+    }
+
     /// Fails if a command is added without help, or if an example stops working.
     #[test]
     fn help_is_complete_and_true() {
