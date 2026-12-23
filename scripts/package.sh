@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Make the release archive for one target, from a finished `cargo build --release --target TARGET` or
-# from a FOLDER that holds malote and THIRD-PARTY-LICENSES.txt. With a FOLDER no cargo is needed, so
+# from a FOLDER that holds malote, THIRD-PARTY-LICENSES.txt and, for macOS, touchid. With a FOLDER no cargo is needed, so
 # the job that has the signing key runs none of the code we build from.
 # macOS binaries are signed with $MACOS_SIGNING_IDENTITY, or ad hoc without it.
 set -euo pipefail
@@ -13,6 +13,7 @@ name="malote-$version-$target"
 # The Keychain knows malote by this name and the signing team. Changing it makes macOS ask
 # everybody for access again.
 identifier=dev.thiagodmont.malote
+if [[ $target == *-apple-darwin ]]; then mac=yes; else mac=; fi
 
 rm -rf "dist/$name"
 mkdir -p "dist/$name"
@@ -23,17 +24,27 @@ else
   cp "${CARGO_TARGET_DIR:-target}/$target/release/malote" "dist/$name/"
   python3 scripts/licenses.py > "dist/$name/THIRD-PARTY-LICENSES.txt"
 fi
+if [ -n "$mac" ]; then
+  mkdir "dist/$name/libexec"
+  if [ -n "$folder" ]; then
+    cp "$folder/touchid" "dist/$name/libexec/malote"
+  else
+    touchid/build.sh "$target" "dist/$name/libexec/malote"
+  fi
+  chmod 755 "dist/$name/libexec/malote"
+fi
 chmod 755 "dist/$name/malote" # artifacts lose it
 
 # The hardened runtime (--options runtime) keeps other programs from loading their code into malote,
 # which macOS would then let read the vault key from the Keychain.
-if [[ $target == *-apple-darwin ]]; then
-  if [ -n "${MACOS_SIGNING_IDENTITY:-}" ]; then
-    codesign --force --sign "$MACOS_SIGNING_IDENTITY" --identifier "$identifier" --options runtime --timestamp "dist/$name/malote"
-  else
+if [ -n "$mac" ]; then
+  sign=(--sign "${MACOS_SIGNING_IDENTITY:-}" --timestamp)
+  if [ -z "${MACOS_SIGNING_IDENTITY:-}" ]; then
     echo "No MACOS_SIGNING_IDENTITY: signed ad hoc, not fit for a release" >&2
-    codesign --force --sign - --identifier "$identifier" --options runtime "dist/$name/malote"
+    sign=(--sign -)
   fi
+  codesign --force "${sign[@]}" --identifier "$identifier" --options runtime "dist/$name/malote"
+  codesign --force "${sign[@]}" --identifier "$identifier.touchid" --options runtime "dist/$name/libexec/malote"
 fi
 
 # Not with tar: on macOS it adds hidden files, and it records the name of whoever built this.

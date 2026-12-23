@@ -3,3 +3,4 @@
 *.mbox
 *.eml
 vault.db*
+!/tests/vault-0.1.0/vault.db

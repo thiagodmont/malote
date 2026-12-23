@@ -50,7 +50,8 @@ pub enum Command {
     /// Download new mail
     #[command(
         long_about = "Download new mail. Only what is missing is downloaded, newest first.\n\n\
-            Run it daily. A big mailbox takes several runs: exit code 5 means run it again.\n\
+            Run it daily, or let Homebrew do it: brew services start malote\n\
+            A big mailbox takes several runs: exit code 5 means run it again.\n\
             Mail you delete in Gmail stays in the vault. Spam and Trash are not downloaded.",
         after_help = "Examples:\n  malote sync\n  malote sync --gmail-query 'newer_than:7d'\n  malote sync --refresh-labels\n\n\
             JSON: {matching, saved, failed, bytes, complete, total_in_vault}"
@@ -66,6 +67,17 @@ pub enum Command {
         #[arg(long)]
         refresh_labels: bool,
     },
+
+    /// Show how many messages are saved and when the last sync was
+    #[command(
+        long_about = "Show how many messages are saved and when the last sync was.\n\n\
+            It works while the vault is locked, and never asks for a password or a touch.\n\
+            Syncs limited with --gmail-query do not count.",
+        after_help = "Examples:\n  malote status\n  malote status --json\n\n\
+            last_result is complete, incomplete, failed or null. A null time means not known.\n\
+            JSON: {vault, account, vault_key_in, messages, last_complete_sync, last_attempt, last_result, last_error}"
+    )]
+    Status,
 
     /// Find messages in the vault, offline
     #[command(
@@ -255,8 +267,25 @@ pub enum VaultCommand {
         password_stdin: bool,
     },
     /// Remove the key from the Keychain. The password is then needed to read the mail
-    #[command(after_help = "Examples:\n  malote vault lock\n\nJSON: {vault, removed}")]
+    #[command(after_help = "With Touch ID on, the next command asks for a touch instead of the password.\n\nExamples:\n  malote vault lock\n\nJSON: {vault, removed}")]
     Lock,
+    /// Ask for a touch before the saved mail can be read
+    #[command(
+        long_about = "Ask for a touch before the saved mail can be read.\n\n\
+            The Mac's security chip then guards the key, and opens it only for your fingerprint or your\n\
+            Mac's password. One touch lasts 15 minutes, for every program that runs malote; 'malote\n\
+            vault lock' ends it sooner. The vault password keeps working, also for your backups.\n\n\
+            Daily sync with 'brew services' cannot touch the sensor, so it does not work together with this.",
+        after_help = "Examples:\n  malote vault touch-id on\n  malote vault touch-id off\n\nJSON: {vault, vault_key_in}"
+    )]
+    TouchId {
+        /// Turn it on or off
+        #[arg(value_enum)]
+        state: OnOff,
+        /// To turn it off without a touch: read the vault password from standard input
+        #[arg(long)]
+        password_stdin: bool,
+    },
     /// Choose a new vault password
     #[command(
         long_about = "Choose a new vault password.\n\n\
@@ -269,6 +298,12 @@ pub enum VaultCommand {
         #[arg(long)]
         password_stdin: bool,
     },
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq)]
+pub enum OnOff {
+    On,
+    Off,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug)]

@@ -21,7 +21,7 @@ on:
   push:
     tags: ["v*"]
   pull_request:
-    paths: [".github/workflows/release.yml", "scripts/**", "Cargo.toml"]
+    paths: [".github/workflows/release.yml", "scripts/**", "touchid/**", "Cargo.toml"]
   workflow_dispatch:
 concurrency:
   group: release-${{ github.ref }}
@@ -73,6 +73,7 @@ jobs:
           mkdir unsigned
           cp "target/${{ matrix.target }}/release/malote" unsigned/
           python3 scripts/licenses.py > unsigned/THIRD-PARTY-LICENSES.txt
+          if [ "$RUNNER_OS" = macOS ]; then touchid/build.sh "${{ matrix.target }}" unsigned/touchid; fi
       - if: runner.os == 'macOS'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

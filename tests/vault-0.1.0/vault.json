@@ -1,0 +1,12 @@
+{
+  "account": "me@gmail.com",
+  "format": 1,
+  "id": "0f9df5c8db02fb96c75a78afa9bb2a01",
+  "password": {
+    "locked_key": "6d616c6f7465310a9ddfe7f340f89c6ddd0c06d7360bde0087bc9bbfb5e016ad49989dcaf084513fb5a3c76ec6c57c9d5f4ac4232edc4049ec93274557ba89f3929ceaac",
+    "memory_kb": 64,
+    "method": "argon2id",
+    "passes": 1,
+    "salt": "00db3f1d0108b2422375ed538dfb95bd"
+  }
+}

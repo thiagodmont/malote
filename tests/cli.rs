@@ -148,6 +148,8 @@ impl World {
             .env("MALOTE_TEST_KEYCHAIN", self.dir.join("keychain")) // never the real one
             .env_remove("MALOTE_APP_PASSWORD")
             .env_remove("MALOTE_VAULT_PASSWORD")
+            .env_remove("MALOTE_NO_TOUCH_ID")
+            .env("MALOTE_TEST_TOUCHID", self.dir.join("no-touch-id"))
             .env("TZ", "America/New_York");
         c
     }
@@ -205,6 +207,31 @@ impl Drop for World {
 
 fn id(n: i64) -> String {
     (BASE + n).to_string()
+}
+
+/// Stands in for the Secure Enclave: it notes every touch, and refuses when told to. Its "locked" form
+/// is only the digits swapped, enough to see that the key itself is not saved.
+#[cfg(unix)]
+fn fake_touch_id(w: &World) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let (f, d) = (w.dir.join("fake-touch-id"), w.dir.display());
+    std::fs::write(&f, format!("#!/bin/sh\n\
+        swap() {{ tr 0123456789abcdef fedcba9876543210; }}\n\
+        case $1 in\n\
+        available) [ ! -e '{d}/no-sensor' ] || {{ echo 'this Mac has no Secure Enclave' >&2; exit 1; }} ;;\n\
+        lock) swap ;;\n\
+        open) echo touch >> '{d}/touches'; [ ! -e '{d}/refuse' ] || {{ echo 'Touch ID was cancelled' >&2; exit 3; }}; swap ;;\n\
+        esac\n")).unwrap();
+    std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o700)).unwrap();
+    f
+}
+
+fn copy_folder(from: &Path, to: &Path) {
+    for f in all_files(from) {
+        let to = to.join(f.strip_prefix(from).unwrap());
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(&f, to).unwrap();
+    }
 }
 
 fn assert_private(f: &Path) {
@@ -392,6 +419,158 @@ fn the_vault_opens_only_with_its_password() {
     assert_eq!(other(&unlock, &format!("{VAULT_PASSWORD}\n")).code, 3);
     assert_eq!(other(&unlock, "a much newer one\n").code, 0);
     assert!(other(&["search", "invoice"], "").out.contains("Your invoice"));
+}
+
+#[cfg(unix)]
+#[test]
+fn touch_id_guards_the_key() {
+    let w = World::new("touch");
+    let helper = fake_touch_id(&w);
+    let run = |args: &[&str], input: &str| {
+        let mut c = w.command(args);
+        c.env("MALOTE_TEST_TOUCHID", &helper);
+        World::finish(c, input)
+    };
+    let ok = |args: &[&str]| { let r = run(args, ""); assert_eq!(r.code, 0, "{args:?} {}", r.err); r };
+    let touches = || std::fs::read_to_string(w.dir.join("touches")).unwrap_or_default().lines().count();
+    let keychain = w.dir.join("keychain");
+    let entry = |kind: &str| all_files(&keychain).into_iter().find(|f| f.file_name().unwrap().to_str().unwrap().starts_with(kind));
+    let session = "malote vault session";
+    let status = || ok(&["status", "--json"]).json()["vault_key_in"].as_str().unwrap().to_string();
+
+    assert_eq!(run(&["auth", "login", "me@gmail.com", "--password-stdin"], &format!("{PASSWORD}\n{VAULT_PASSWORD}\n")).code, 0);
+    ok(&["sync"]);
+    let secret = std::fs::read_to_string(entry("malote vault key").unwrap()).unwrap();
+    assert_eq!(secret.len(), 64);
+
+    // A Mac that cannot do it, or a refused touch, changes nothing.
+    std::fs::write(w.dir.join("no-sensor"), "").unwrap();
+    assert_eq!(run(&["vault", "touch-id", "on"], "").code, 1);
+    std::fs::remove_file(w.dir.join("no-sensor")).unwrap();
+    std::fs::write(w.dir.join("refuse"), "").unwrap();
+    assert_eq!(run(&["vault", "touch-id", "on"], "").code, 3);
+    assert_eq!(status(), "macOS Keychain");
+    std::fs::remove_file(w.dir.join("refuse")).unwrap();
+
+    ok(&["vault", "touch-id", "on"]);
+    assert!(status() == "Touch ID" && !std::fs::read_to_string(entry("malote vault key").unwrap()).unwrap().contains(&secret));
+
+    // One touch is enough for a while. Locking ends that, and then nothing works without a new one.
+    let before = touches();
+    for _ in 0..3 { ok(&["search", "invoice"]); }
+    assert_eq!(touches(), before);
+    ok(&["vault", "lock"]);
+    assert!(entry(session).is_none() && !all_files(&keychain).iter().any(|f| std::fs::read_to_string(f).unwrap().contains(&secret)));
+    std::fs::write(w.dir.join("refuse"), "").unwrap();
+    for args in [vec!["search", "invoice"], vec!["show", &id(1)], vec!["sync"], vec!["query", "SELECT 1"], vec!["export", "x.mbox"],
+                 vec!["vault", "password", "--password-stdin"]] {
+        let r = run(&args, "another password\n");
+        assert!(r.code == 3 && r.out.is_empty() && r.err.contains("cancelled"), "{args:?} {} {}", r.code, r.err);
+    }
+    std::fs::remove_file(w.dir.join("refuse")).unwrap();
+    let before = touches();
+    assert!(ok(&["search", "invoice"]).out.contains("Your invoice"));
+    ok(&["search", "invoice"]);
+    assert_eq!(touches(), before + 1);
+
+    // An old session, or one from a clock that was changed, does not count.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    for until in [0, now - 1, now + 3600] {
+        std::fs::write(entry(session).unwrap(), format!("{until} {secret}")).unwrap();
+        let before = touches();
+        ok(&["search", "invoice"]);
+        assert_eq!(touches(), before + 1, "until {until}");
+    }
+
+    // The daily sync never shows a window, and says why it did nothing.
+    ok(&["vault", "lock"]);
+    let before = touches();
+    let mut c = w.command(&["sync"]);
+    c.env("MALOTE_TEST_TOUCHID", &helper).env("MALOTE_NO_TOUCH_ID", "1");
+    assert_eq!(World::finish(c, "").code, 3);
+    let s = ok(&["status", "--json"]).json();
+    assert!(touches() == before && s["last_result"] == "failed" && s["last_error"]["code"] == "auth", "{s}");
+
+    // The password still opens it, keeps the mode, and is all a backup needs on another computer.
+    assert_eq!(run(&["vault", "unlock", "--password-stdin"], "wrong password\n").code, 3);
+    assert_eq!(run(&["vault", "unlock", "--password-stdin"], &format!("{VAULT_PASSWORD}\n")).code, 0);
+    assert!(status() == "Touch ID" && touches() == before);
+    let copy = w.dir.join("usb");
+    ok(&["backup", copy.to_str().unwrap()]);
+    assert!(!std::fs::read_to_string(copy.join("vault.json")).unwrap().contains("touch"));
+    let other = w.dir.join("other-keychain");
+    std::fs::create_dir(&other).unwrap();
+    for (args, input) in [(vec!["vault", "unlock", "--password-stdin"], VAULT_PASSWORD), (vec!["search", "invoice"], "")] {
+        let mut c = w.command(&[&["--vault", copy.to_str().unwrap()], &args[..]].concat());
+        c.env("MALOTE_TEST_KEYCHAIN", &other);
+        assert_eq!(World::finish(c, input).code, 0, "{args:?}");
+    }
+
+    // Off again, also without a sensor.
+    ok(&["vault", "lock"]);
+    std::fs::write(w.dir.join("refuse"), "").unwrap();
+    assert_eq!(run(&["vault", "touch-id", "off"], "").code, 2, "it asks for the password, and there is no terminal");
+    assert_eq!(run(&["vault", "touch-id", "off", "--password-stdin"], "wrong password\n").code, 3);
+    assert_eq!(status(), "Touch ID");
+    assert_eq!(run(&["vault", "touch-id", "off", "--password-stdin"], &format!("{VAULT_PASSWORD}\n")).code, 0);
+    assert!(status() == "macOS Keychain" && entry(session).is_none());
+    ok(&["search", "invoice"]);
+}
+
+#[test]
+fn status_tells_the_truth_about_the_last_sync() {
+    let w = World::new("status");
+    assert_eq!(w.run(&["status"]).code, 3);
+    w.ok(&["auth", "login", "me@gmail.com"]);
+    let status = || w.ok(&["status", "--json"]).json();
+    let s = status();
+    assert!(s["last_complete_sync"].is_null() && s["last_result"].is_null() && s["messages"].is_null(), "{s}");
+    w.ok(&["sync", "--gmail-query", "from:joão"]);
+    assert!(status()["last_complete_sync"].is_null(), "a limited sync is not a full one");
+
+    w.ok(&["sync"]);
+    let good = status();
+    assert!(good["last_result"] == "complete" && good["messages"] == 4 && good["last_complete_sync"].as_str().unwrap().ends_with('Z'));
+
+    // Later problems show, and the last good sync stays.
+    w.s.lock().unwrap().login_reply = Some("TAG NO [UNAVAILABLE] Temporary System Error");
+    assert_eq!(w.run(&["sync"]).code, 1);
+    let s = status();
+    assert!(s["last_result"] == "failed" && s["last_error"]["message"].as_str().unwrap().contains("Temporary"));
+    assert_eq!(s["last_complete_sync"], good["last_complete_sync"]);
+    assert!(w.ok(&["status"]).out.contains("Temporary System Error"));
+    w.s.lock().unwrap().login_reply = None;
+    w.s.lock().unwrap().mail.insert(5, Mail { date: "22-Dec-2026 10:00:00 +0000", labels: "".into(), raw: b"Subject: new\r\n\r\nx".to_vec() });
+    w.s.lock().unwrap().drop.insert(5);
+    assert_eq!(w.run(&["sync"]).code, 5);
+    let s = status();
+    assert!(s["last_result"] == "incomplete" && s["last_error"].is_null() && s["last_complete_sync"] == good["last_complete_sync"]);
+
+    // It needs no key, and survives a rebuilt index, a backup and damage.
+    let r = w.keychain(&["status", "--json"], "");
+    assert!(r.code == 0 && r.json()["vault_key_in"] == "locked" && r.json()["messages"] == 4);
+    w.ok(&["reindex"]);
+    assert_eq!(status()["last_complete_sync"], good["last_complete_sync"]);
+    let copy = w.dir.join("usb");
+    w.ok(&["backup", copy.to_str().unwrap()]);
+    assert_eq!(w.ok(&["--vault", copy.to_str().unwrap(), "status", "--json"]).json()["messages"], 4);
+    for bad in ["", "[1]", "{\"last_complete\": \"x\", \"messages\": {}}"] {
+        std::fs::write(w.vault().join("sync.json"), bad).unwrap();
+        assert!(status()["last_complete_sync"].is_null());
+    }
+}
+
+/// tests/vault-0.1.0 was made by the released 0.1.0. Every later version must open it as it is.
+#[test]
+fn a_vault_from_0_1_0_still_works() {
+    let w = World::new("upgrade");
+    copy_folder(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vault-0.1.0"), &w.vault());
+    assert!(w.ok(&["status"]).out.contains("not known yet"));
+    assert_eq!(w.ids(&["invoice label:work"]), [1]);
+    assert_eq!(w.ids(&["ola mundo"]), [2]);
+    assert_eq!(w.ok(&["sync", "--json"]).json()["saved"], 2, "only what is new");
+    assert_eq!(w.ids(&[]), [4, 3, 2, 1]);
+    assert_eq!(w.ok(&["reindex", "--json"]).json()["count"], 4);
 }
 
 #[test]

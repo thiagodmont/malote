@@ -4,14 +4,15 @@
 //!   mail/YYYY/MM/<id>.mail   the original message, byte for byte
 //!   mail/YYYY/MM/<id>.meta   its Gmail labels, conversation and date, as JSON
 //!   vault.db                 SQLite index, which can always be rebuilt from the files
+//!   sync.json                when the last sync was and how it ended
 //!
-//! Everything except vault.json is encrypted; see crypt.rs.
+//! Everything except vault.json and sync.json is encrypted; see crypt.rs.
 
 use crate::auth::{self, keychain};
 use crate::crypt::{self, Key};
 use crate::error::{failed, Error, Kind, Result};
 use crate::imap::Meta;
-use crate::parse;
+use crate::{parse, touch};
 use rusqlite::{functions::FunctionFlags, params, Connection, OpenFlags};
 use serde_json::{json, Value};
 use std::cell::OnceCell;
@@ -19,7 +20,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const VERSION: i64 = 1;
 
@@ -68,7 +69,15 @@ struct Info {
 pub enum KeyPlace {
     Env,
     Keychain,
+    TouchId,
     Locked,
+}
+
+/// In the Keychain, what follows this is the key locked with Touch ID, not the key itself.
+const TOUCH_ID: &str = "touch-id ";
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 /// Only the user can read files that hold mail.
@@ -238,23 +247,132 @@ impl Vault {
         self.key().map(|_| ())
     }
 
-    /// Keep the key on this computer, so that commands do not need the password.
+    /// Keep the key on this computer, so that commands do not need the password. A vault that uses
+    /// Touch ID keeps using it.
     pub fn remember_key(&self) -> Result<()> {
         let key = self.key()?;
+        if self.uses_touch_id()? {
+            return self.lock_with_touch_id(key);
+        }
         keychain::save(keychain::VAULT, &key.id(), &key.to_hex())
     }
 
+    /// Lock the vault now. With Touch ID the next command asks for a touch; without it, 'vault
+    /// unlock' and the password are needed.
     pub fn forget_key(&self) -> Result<bool> {
-        keychain::delete(keychain::VAULT, &self.need_info()?.id)
+        let id = self.need_info()?.id;
+        let place = if self.uses_touch_id()? { keychain::SESSION } else { keychain::VAULT };
+        keychain::delete(place, &id)
+    }
+
+    pub fn uses_touch_id(&self) -> Result<bool> {
+        let saved = keychain::load(keychain::VAULT, &self.need_info()?.id)?;
+        Ok(saved.is_some_and(|s| s.starts_with(TOUCH_ID)))
+    }
+
+    /// Replace the key in the Keychain with one that only a touch opens. It is opened once first,
+    /// so a Mac where this does not work changes nothing.
+    pub fn touch_id_on(&self) -> Result<()> {
+        touch::available()?;
+        let key = self.key()?;
+        if touch::open(&touch::lock(&key.to_hex())?)? != key.to_hex() {
+            return Err(failed("Touch ID did not give the key back, so nothing was changed"));
+        }
+        self.lock_with_touch_id(key)
+    }
+
+    pub fn touch_id_off(&self) -> Result<()> {
+        let key = self.key()?;
+        keychain::save(keychain::VAULT, &key.id(), &key.to_hex())?;
+        keychain::delete(keychain::SESSION, &key.id()).map(|_| ())
+    }
+
+    fn lock_with_touch_id(&self, key: &Key) -> Result<()> {
+        let locked = touch::lock(&key.to_hex())?;
+        keychain::save(keychain::VAULT, &key.id(), &format!("{TOUCH_ID}{locked}"))?;
+        self.start_session(key)
+    }
+
+    /// After a touch the key is kept for some minutes, in the Keychain, where macOS lets only malote
+    /// read it without asking. An old one is deleted by the next command.
+    fn start_session(&self, key: &Key) -> Result<()> {
+        let until = now() + touch::SECONDS;
+        keychain::save(keychain::SESSION, &key.id(), &format!("{until} {}", key.to_hex()))
+    }
+
+    fn session(&self, id: &str) -> Result<Option<Key>> {
+        let Some(s) = keychain::load(keychain::SESSION, id)? else { return Ok(None) };
+        let key = s.split_once(' ').and_then(|(until, hex)| {
+            let left = until.parse::<u64>().ok()?.checked_sub(now())?;
+            // More than a full period left means that the clock was changed.
+            (1..=touch::SECONDS).contains(&left).then(|| Key::from_hex(hex)).flatten()
+        });
+        if key.is_none() {
+            keychain::delete(keychain::SESSION, id)?;
+        }
+        Ok(key)
+    }
+
+    fn touch(&self, id: &str, locked: &str) -> Result<Key> {
+        if let Some(key) = self.session(id)?.filter(|k| k.id() == id) {
+            return Ok(key);
+        }
+        let hint = |e: Error| Error::new(e.kind, format!("{}\nTo use the vault password instead, run 'malote vault unlock'.", e.message));
+        let key = Key::from_hex(&touch::open(locked).map_err(hint)?).filter(|k| k.id() == id)
+            .ok_or_else(|| failed("Touch ID gave the key of another vault. Run 'malote vault unlock'."))?;
+        self.start_session(&key)?;
+        Ok(key)
+    }
+
+    fn sync_path(&self) -> PathBuf {
+        self.dir.join("sync.json")
+    }
+
+    /// How the syncs went. It is readable without the key and holds only times, a count and an error.
+    pub fn sync_state(&self) -> Value {
+        let text = fs::read(self.sync_path()).unwrap_or_default();
+        serde_json::from_slice::<Value>(&text).ok().filter(Value::is_object).unwrap_or_else(|| json!({}))
+    }
+
+    /// Remember how a full sync ended. `Ok` holds its report.
+    pub fn record_sync(&self, started: u64, result: std::result::Result<&Value, &Error>) -> Result<()> {
+        let mut s = self.sync_state();
+        s["last_attempt"] = started.into();
+        s["error"] = Value::Null;
+        match result {
+            Ok(r) => {
+                let complete = r["complete"] == true;
+                s["last_result"] = if complete { "complete" } else { "incomplete" }.into();
+                s["messages"] = r["total_in_vault"].clone();
+                if complete {
+                    s["last_complete"] = started.into();
+                }
+            }
+            Err(e) => {
+                s["last_result"] = "failed".into();
+                s["error"] = json!({ "code": e.name(), "message": e.message });
+            }
+        }
+        write_atomic(&self.sync_path(), format!("{s:#}\n").as_bytes(), false)
+    }
+
+    /// A copy knows how fresh it is.
+    pub fn copy_sync_state_to(&self, dest: &Vault) -> Result<()> {
+        match fs::read(self.sync_path()) {
+            Ok(text) => write_atomic(&dest.sync_path(), &text, false),
+            Err(_) => Ok(()),
+        }
     }
 
     pub fn key_place(&self) -> Result<KeyPlace> {
         Ok(if auth::vault_password_from_env().is_some() {
             KeyPlace::Env
-        } else if keychain::load(keychain::VAULT, &self.need_info()?.id)?.is_some() {
-            KeyPlace::Keychain
         } else {
-            KeyPlace::Locked
+            match keychain::load(keychain::VAULT, &self.need_info()?.id)? {
+                Some(s) if s.starts_with(TOUCH_ID) => KeyPlace::TouchId,
+                Some(_) => KeyPlace::Keychain,
+                None => KeyPlace::Locked,
+            }
         })
     }
 
@@ -265,6 +383,10 @@ impl Vault {
                 open_key(&info, &p)?
             } else {
                 let saved = keychain::load(keychain::VAULT, &info.id)?;
+                if let Some(locked) = saved.as_ref().and_then(|s| s.strip_prefix(TOUCH_ID)) {
+                    let _ = self.key.set(self.touch(&info.id, locked)?);
+                    return Ok(self.key.get().expect("set above"));
+                }
                 saved.and_then(|s| Key::from_hex(&s)).filter(|k| k.id() == info.id).ok_or_else(|| {
                     let how = if keychain::available() {
                         "Run 'malote vault unlock' and type its password.".to_string()

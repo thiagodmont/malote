@@ -46,6 +46,8 @@ pub mod keychain {
     pub const GMAIL: &str = "malote";
     /// The key of a vault, by vault id.
     pub const VAULT: &str = "malote vault key";
+    /// The key for some minutes after a touch, by vault id. See `Vault::touch`.
+    pub const SESSION: &str = "malote vault session";
     pub const NAME: &str = "macOS Keychain";
 
     /// Tests keep their secrets in a folder instead. Release builds do not contain this code.

@@ -44,7 +44,18 @@ $intel_linux
 
   def install
     bin.install "malote"
+    libexec.install "libexec/malote" if OS.mac? # the Touch ID helper
     doc.install "THIRD-PARTY-LICENSES.txt"
+  end
+
+  service do
+    run [opt_bin/"malote", "sync"]
+    run_type :cron
+    cron "0 9 * * *"
+    run_at_load false
+    environment_variables MALOTE_NO_TOUCH_ID: "1"
+    log_path var/"log/malote.log"
+    error_log_path var/"log/malote.log"
   end
 
   def caveats
@@ -52,6 +63,8 @@ $intel_linux
       Start with an app password from https://myaccount.google.com/apppasswords
         malote auth login
         malote sync
+      On a Mac, to sync every day at 9:00, or when it next wakes up:
+        brew services start malote
       Your mail is kept in ~/malote. Uninstalling malote does not remove it.
     EOS
   end
@@ -59,6 +72,7 @@ $intel_linux
   test do
     assert_equal "malote #{version}", shell_output("#{bin}/malote --version").strip
     ENV["MALOTE_DIR"] = testpath/"mail"
+    assert_predicate libexec/"malote", :executable? if OS.mac?
     assert_match "malote auth login", shell_output("#{bin}/malote search invoice 2>&1", 4)
   end
 end

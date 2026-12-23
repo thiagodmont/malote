@@ -10,9 +10,10 @@ mod parse;
 mod query;
 mod store;
 mod sync;
+mod touch;
 
 use clap::Parser;
-use cli::{Auth, Cli, Command, VaultCommand};
+use cli::{Auth, Cli, Command, OnOff, VaultCommand};
 use commands::Output;
 use error::{usage, Error, Kind, Result};
 use serde_json::json;
@@ -80,12 +81,22 @@ fn run(cli: Cli) -> Result<(Output, Option<Error>)> {
         Command::Vault(c) => vault(&v, c)?,
         Command::Sync { gmail_query, max_mb, refresh_labels } => {
             let account = account(&v)?;
-            let password = auth::load(&account)?;
-            let r = sync::run(&v, &account, &password, &sync::Options { gmail_query, max_mb, refresh_labels })?;
+            let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let full = gmail_query.is_none();
+            let r = auth::load(&account).and_then(|password| {
+                sync::run(&v, &account, &password, &sync::Options { gmail_query, max_mb, refresh_labels })
+            });
+            if full {
+                if let Err(e) = v.record_sync(started, r.as_ref()) {
+                    eprintln!("malote: could not save the result for 'malote status': {e}");
+                }
+            }
+            let r = r?;
             let after = (r["complete"] == false).then(sync::incomplete);
             let text = format!("{} new messages, {} in the vault.\n", r["saved"], r["total_in_vault"]);
             return Ok((Output { text, json: r }, after));
         }
+        Command::Status => commands::status(&v, &account(&v)?, place(&v)?)?,
         Command::Search { query, last, limit, offset, explain } => {
             commands::search(&v, &query, last.last, limit, offset, explain)?
         }
@@ -147,6 +158,7 @@ fn place(v: &Vault) -> Result<&'static str> {
     Ok(match v.key_place()? {
         KeyPlace::Env => auth::ENV_VAULT_PASSWORD,
         KeyPlace::Keychain => auth::keychain::NAME,
+        KeyPlace::TouchId => "Touch ID",
         KeyPlace::Locked => "locked",
     })
 }
@@ -223,15 +235,46 @@ fn vault(v: &Vault, c: VaultCommand) -> Result<Output> {
             account(v)?;
             v.unlock(&secret("Vault password (hidden): ", password_stdin)?)?;
             v.remember_key()?;
-            Ok(Output {
-                text: format!("Unlocked {dir}. The key is in the {}.\n", auth::keychain::NAME),
-                json: json!({ "vault": v.dir, "vault_key_in": auth::keychain::NAME }),
-            })
+            let text = if v.uses_touch_id()? {
+                format!("Unlocked {dir} for 15 minutes. After that, Touch ID opens it.\n")
+            } else {
+                format!("Unlocked {dir}. The key is in the {}.\n", auth::keychain::NAME)
+            };
+            Ok(Output { text, json: json!({ "vault": v.dir, "vault_key_in": place(v)? }) })
         }
         VaultCommand::Lock => {
             let removed = v.forget_key()?;
-            let text = if removed { "Locked. Run 'malote vault unlock' to read the mail again." } else { "It was locked already." };
+            let text = match (removed, v.uses_touch_id()?) {
+                (false, _) => "It was locked already.",
+                (true, true) => "Locked. The next command asks for a touch.",
+                (true, false) => "Locked. Run 'malote vault unlock' to read the mail again.",
+            };
             Ok(Output { text: format!("{text}\n"), json: json!({ "vault": v.dir, "removed": removed }) })
+        }
+        VaultCommand::TouchId { state, password_stdin } => {
+            account(v)?;
+            let on = v.uses_touch_id()?;
+            let text = match state {
+                OnOff::On if on => "Touch ID is on already.",
+                OnOff::On => {
+                    v.touch_id_on()?;
+                    "Touch ID is on. One touch opens the mail for 15 minutes.\n\
+                     Daily sync with 'brew services' does not work with it: run 'malote sync' yourself."
+                }
+                OnOff::Off if !on => "Touch ID is off already.",
+                OnOff::Off => {
+                    // Without a working sensor the password must be enough.
+                    if password_stdin {
+                        v.unlock(&line()?)?;
+                    } else if let Err(e) = v.check_key() {
+                        eprintln!("{e}");
+                        v.unlock(&secret("Vault password (hidden): ", false)?)?;
+                    }
+                    v.touch_id_off()?;
+                    "Touch ID is off. The key is in the macOS Keychain."
+                }
+            };
+            Ok(Output { text: format!("{text}\n"), json: json!({ "vault": v.dir, "vault_key_in": place(v)? }) })
         }
         VaultCommand::Password { password_stdin } => {
             v.check_key()?;
