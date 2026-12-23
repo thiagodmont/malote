@@ -1,0 +1,25 @@
+# Rules for the dependencies: cargo deny check advisories licenses sources
+[graph]
+targets = [
+  "aarch64-apple-darwin",
+  "x86_64-apple-darwin",
+  "aarch64-unknown-linux-gnu",
+  "x86_64-unknown-linux-gnu",
+]
+
+[licenses]
+allow = [
+  "Apache-2.0",
+  "BSD-3-Clause",
+  "CDLA-Permissive-2.0", # Mozilla's list of certificate authorities
+  "ISC",
+  "MIT",
+  "Unicode-3.0",
+  "WTFPL",    # libtomcrypt, inside SQLCipher
+  "Zlib",
+  "blessing", # SQLite
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

@@ -34,6 +34,7 @@ cargo clippy --all-targets
 | `src/parse.rs` | Email to text |
 | `src/auth.rs` | Keychain |
 | `tests/cli.rs` | Runs the program against a fake Gmail |
+| `scripts/` | What the release workflow runs. All of it also works on your computer |
 
 Rules:
 
@@ -49,3 +50,6 @@ Rules:
 - Every command needs examples and a `JSON:` line in its help. A test checks this and runs the examples.
 - If the database layout changes, raise `VERSION` in `src/store.rs`. If the files change, raise `FORMAT`.
 - Think twice before adding a dependency, and write its reason in `Cargo.toml`.
+
+To release: set the version in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, and write its section
+in `CHANGELOG.md`. When that is on main and CI is green, push the tag `vVERSION`. The workflow does the rest.

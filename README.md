@@ -12,11 +12,12 @@ Back up Gmail to your own computer and search it offline.
 
 ## Install
 
-You need [Rust](https://rustup.rs) for now, only to build it:
+```
+brew install thiagodmont/tap/malote
+```
 
-```
-cargo install --path .
-```
+This works on macOS and Linux. To build it yourself, you need [Rust](https://rustup.rs) 1.98 or newer:
+`cargo install --locked --git https://github.com/thiagodmont/malote`
 
 ## Set up
 

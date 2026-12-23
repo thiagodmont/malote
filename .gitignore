@@ -1,4 +1,5 @@
 /target
+/dist
 *.mbox
 *.eml
 vault.db*
