@@ -681,9 +681,9 @@ mod tests {
         v.create("me@gmail.com", "correct horse battery").unwrap();
         let db = v.write().unwrap();
         db.execute_batch("INSERT INTO state VALUES('x', 'before')").unwrap();
-        // Without 'synchronous' the journal counts from the start, as it does while a real write ends.
-        db.execute_batch("PRAGMA synchronous = OFF; PRAGMA cache_size = 5; BEGIN; UPDATE state SET value = 'after'").unwrap();
-        for i in 0..3000 {
+        // More than fits in memory, so SQLite starts to change the file before the end.
+        db.execute_batch("BEGIN; UPDATE state SET value = 'after'").unwrap();
+        for i in 0..60_000 {
             db.execute("INSERT INTO labels VALUES(?, ?)", params![i, "x".repeat(200)]).unwrap();
         }
         // What is on disk now is what is left when the program is killed here.
