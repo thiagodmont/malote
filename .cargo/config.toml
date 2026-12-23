@@ -1,0 +1,3 @@
+# The oldest macOS that malote supports, for Rust and for the Swift part alike.
+[env]
+MACOSX_DEPLOYMENT_TARGET = "11.0"

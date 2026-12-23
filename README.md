@@ -34,7 +34,16 @@ The first login also asks you to choose a **vault password**. It encrypts the sa
 backups. Nobody can recover it, so keep it in a safe place, such as a password manager.
 
 `sync` downloads about 2 GB per run, newest mail first. Run it again each day until it says it is
-done, and daily after that.
+done, and daily after that. On a Mac, Homebrew can do that for you, every day at 9:00 or when the Mac
+next wakes up:
+
+```
+brew services start malote     # after one 'malote sync' of your own, so macOS can ask about the Keychain
+malote status                  # when the last sync was, and what went wrong if it failed
+```
+
+Homebrew syncs only `~/malote`. While a first download needs several days, `brew services` may show an
+error (code 5). That is normal; `malote status` tells you more.
 
 Two-factor login does not get in the way: Gmail does not ask for a code with an app password. The app
 password page is missing if your account uses only security keys for two-factor, has Advanced
@@ -88,6 +97,19 @@ malote vault unlock        # put it back, with the password
 malote vault password      # choose a new password
 ```
 
+### Touch ID
+
+```
+malote vault touch-id on
+```
+
+Your Mac's security chip then guards the key, and opens it only for your fingerprint or your Mac's
+password. One touch lasts 15 minutes, for every program that runs malote; `malote vault lock` ends it
+sooner. Turning it off, or changing the password, always needs a new touch. The vault password still works, and your backups need only that password. The daily sync cannot
+touch the sensor, so it does not work together with Touch ID.
+
+### The password
+
 If you forget the password while the vault is unlocked, `malote vault password` sets a new one. A backup
 keeps the old password until the next `malote backup` to it.
 
@@ -103,8 +125,10 @@ keeps the old password until the next `malote backup` to it.
 What it does **not** protect against:
 
 - While the vault is unlocked, another program running as you can read the mail by running malote.
-  `malote vault lock` stops that until you unlock it again.
-- Some things stay visible in the vault: your address, message ids, the month of each message and sizes.
+  `malote vault lock` stops that until you unlock it again, and Touch ID limits it to 15 minutes after
+  each touch.
+- Some things stay visible in the vault: your address, message ids, the month of each message, sizes,
+  how many messages there are, and when the last sync was.
 - Exported mail and saved attachments are plain files.
 - An app password gives access to your whole mailbox. malote only reads, but another program running
   as you may be able to get it. You can revoke it at any time in your Google account.

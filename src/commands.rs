@@ -309,6 +309,29 @@ fn cell(v: ValueRef) -> Value {
     }
 }
 
+/// Everything here is known without the key, so it works on a locked vault and never asks for a touch.
+pub fn status(v: &Vault, account: &str, key: &str) -> Result<Output> {
+    let s = v.sync_state();
+    let clock = Connection::open_in_memory()?;
+    let time = |k: &str, format: &str| -> Result<Option<String>> {
+        let Some(t) = s[k].as_i64() else { return Ok(None) };
+        Ok(clock.query_row(&format!("SELECT strftime({format})"), [t], |r| r.get(0))?)
+    };
+    let (utc, local) = ("'%Y-%m-%dT%H:%M:%SZ', ?, 'unixepoch'", "'%Y-%m-%d %H:%M', ?, 'unixepoch', 'localtime'");
+    let messages = s["messages"].as_i64().map_or("not known yet".into(), |n| n.to_string());
+    let mut text = format!("Vault:       {}\nAccount:     {account}\nVault key:   {key}\nMessages:    {messages}\n", v.dir.display());
+    let last = time("last_complete", local)?.unwrap_or("not known yet. Run 'malote sync'".into());
+    text += &format!("Last synced: {last}\n");
+    if s["last_result"].as_str().is_some_and(|r| r != "complete") {
+        let why = s["error"]["message"].as_str().unwrap_or("not everything is downloaded yet; the next sync continues");
+        text += &format!("Last try:    {}, {}: {}\n", time("last_attempt", local)?.unwrap_or_default(), s["last_result"].as_str().unwrap_or(""), one_line(why));
+    }
+    Ok(Output { text, json: json!({
+        "vault": v.dir, "account": account, "vault_key_in": key, "messages": s["messages"],
+        "last_complete_sync": time("last_complete", utc)?, "last_attempt": time("last_attempt", utc)?,
+        "last_result": s["last_result"], "last_error": s["error"] }) })
+}
+
 pub fn schema() -> Output {
     Output { text: SCHEMA.into(), json: json!({ "sql": SCHEMA }) }
 }
@@ -441,6 +464,7 @@ pub fn backup(v: &Vault, dest: &Path) -> Result<Output> {
     let target = tmp.to_str().ok_or_else(|| usage("the folder name must be valid UTF-8"))?;
     db.execute("VACUUM INTO ?", [target])?;
     fs::rename(&tmp, real.join("vault.db"))?;
+    v.copy_sync_state_to(&other)?;
     Ok(Output { text: format!("Copied {copied} new messages to {}\n", real.display()), json: json!({ "folder": real, "copied": copied }) })
 }
 
@@ -469,7 +493,8 @@ pub fn help(path: &[String]) -> Result<Output> {
         "exit_codes": codes,
         "environment": { "MALOTE_DIR": "Folder that holds the mail",
                          (crate::auth::ENV_PASSWORD): "App password to use instead of the Keychain",
-                         (crate::auth::ENV_VAULT_PASSWORD): "Vault password to use instead of the Keychain" },
+                         (crate::auth::ENV_VAULT_PASSWORD): "Vault password to use instead of the Keychain",
+                         (crate::touch::ENV_NO_TOUCH): "Set to 1 to fail with exit code 3 instead of showing a Touch ID window" },
         "global_flags": flags, "commands": commands,
     });
     let text = c.clone().render_long_help().to_string();
