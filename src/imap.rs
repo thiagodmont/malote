@@ -5,6 +5,7 @@
 //! code here that can change, move, send or delete anything in the mailbox.
 
 use crate::error::{failed, Error, Kind, Result};
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
@@ -46,6 +47,9 @@ enum Piece {
     Text(Vec<u8>),
     Literal(Vec<u8>),
 }
+
+/// Gmail has no label for unread mail in IMAP. malote saves it as one, like Gmail's own API does.
+pub const UNREAD: &str = "Unread";
 
 /// What Gmail tells us about a message besides its content.
 #[derive(Debug, Clone, PartialEq)]
@@ -193,18 +197,18 @@ impl Client {
                 self.command("UID SEARCH CHARSET UTF-8 X-GM-RAW", Some(q.as_bytes()))?
             }
         };
-        let mut out = vec![];
-        for line in lines {
-            let v = parse(line)?;
-            if v.first().is_some_and(|k| k.text().eq_ignore_ascii_case("SEARCH")) {
-                out.extend(v[1..].iter().filter_map(Value::number));
-            }
-        }
-        Ok(out)
+        uids(lines)
+    }
+
+    /// Which messages are in the inbox, starred and unread now, by label. These searches change nothing.
+    pub fn search_state(&mut self) -> Result<[(&'static str, HashSet<i64>); 3]> {
+        let inbox = self.search(Some("in:inbox"))?.into_iter().collect();
+        let [starred, unread] = ["FLAGGED", "UNSEEN"].map(|k| self.command(&format!("UID SEARCH {k}"), None).and_then(uids));
+        Ok([("Inbox", inbox), ("Starred", starred?.into_iter().collect()), (UNREAD, unread?.into_iter().collect())])
     }
 
     pub fn fetch_meta(&mut self, uids: &[i64]) -> Result<Vec<Meta>> {
-        let items = "(UID X-GM-MSGID X-GM-THRID INTERNALDATE RFC822.SIZE X-GM-LABELS)";
+        let items = "(UID X-GM-MSGID X-GM-THRID INTERNALDATE RFC822.SIZE X-GM-LABELS FLAGS)";
         let mut out = vec![];
         for f in self.fetch(uids, items)? {
             let num = |k: &str| get(&f, k).and_then(Value::number);
@@ -212,10 +216,13 @@ impl Client {
             let Some(date) = get(&f, "INTERNALDATE").and_then(|d| parse_date(&d.text())) else {
                 continue;
             };
-            let labels = match get(&f, "X-GM-LABELS") {
+            let mut labels = match get(&f, "X-GM-LABELS") {
                 Some(Value::List(l)) => l.iter().map(|x| label_name(&x.text())).collect(),
                 _ => vec![],
             };
+            if matches!(get(&f, "FLAGS"), Some(Value::List(l)) if !l.iter().any(|x| x.text().eq_ignore_ascii_case("\\Seen"))) {
+                labels.push(UNREAD.into());
+            }
             let (thread_id, size) = (num("X-GM-THRID"), num("RFC822.SIZE").unwrap_or(0));
             out.push(Meta { id, thread_id, uid, size, date, labels });
         }
@@ -443,6 +450,18 @@ fn parse_date(s: &str) -> Option<i64> {
 }
 
 /// Gmail marks system labels with a backslash ("\Inbox") and encodes others in UTF-7.
+/// The answer to a search.
+fn uids(lines: Vec<Vec<Piece>>) -> Result<Vec<i64>> {
+    let mut out = vec![];
+    for line in lines {
+        let v = parse(line)?;
+        if v.first().is_some_and(|k| k.text().eq_ignore_ascii_case("SEARCH")) {
+            out.extend(v[1..].iter().filter_map(Value::number));
+        }
+    }
+    Ok(out)
+}
+
 fn label_name(s: &str) -> String {
     utf7(s.strip_prefix('\\').unwrap_or(s))
 }

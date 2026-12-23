@@ -16,7 +16,7 @@ use crate::{parse, touch};
 use rusqlite::{functions::FunctionFlags, params, Connection, OpenFlags};
 use serde_json::{json, Value};
 use std::cell::{Cell, OnceCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -76,6 +76,13 @@ pub enum KeyPlace {
 
 /// In the Keychain, what follows this is the key locked with Touch ID, not the key itself.
 const TOUCH_ID: &str = "touch-id ";
+
+/// Held while the database changes. Whoever ends the program while a sync runs in the background takes it
+/// first: a write cut in half could only be repaired by the next sync, and until then nothing could be read.
+pub fn writing() -> std::sync::MutexGuard<'static, ()> {
+    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    WRITING.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
@@ -522,6 +529,36 @@ impl Vault {
             return Ok(());
         }
         write_atomic(&path, &self.key()?.seal(&file_name(&path), &text)?, false)
+    }
+
+    /// Make a label that Gmail changes often true again: exactly the messages in `uids` have it. Mail that
+    /// Gmail did not list in this sync (it has no uid) loses it only when `complete`.
+    pub fn follow_label(&self, db: &Connection, label: &str, uids: &HashSet<i64>, complete: bool) -> Result<()> {
+        let pairs = |sql: &str| -> Result<Vec<(i64, Option<i64>)>> {
+            let v = db.prepare(sql)?.query_map([label], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+            Ok(v)
+        };
+        let gone = pairs("SELECT id, uid FROM messages WHERE id IN (SELECT message_id FROM labels WHERE label = ?)")?;
+        let new = pairs("SELECT id, uid FROM messages WHERE uid IS NOT NULL AND id NOT IN (SELECT message_id FROM labels WHERE label = ?)")?;
+        let gone = gone.into_iter().filter(|(_, uid)| uid.map_or(complete, |u| !uids.contains(&u)));
+        let new = new.into_iter().filter(|(_, uid)| uid.is_some_and(|u| uids.contains(&u)));
+        let mut changes: Vec<(i64, bool)> = gone.map(|(id, _)| (id, false)).chain(new.map(|(id, _)| (id, true))).collect();
+        changes.sort_unstable_by(|a, b| b.cmp(a)); // newest first
+        for some in changes.chunks(200) {
+            let _writing = writing();
+            let tx = db.unchecked_transaction()?;
+            for (id, add) in some {
+                let sql = if *add { "INSERT INTO labels VALUES(?, ?)" } else { "DELETE FROM labels WHERE message_id = ? AND label = ?" };
+                tx.prepare_cached(sql)?.execute(params![id, label])?;
+                let labels = tx.prepare_cached("SELECT label FROM labels WHERE message_id = ? ORDER BY label")?
+                    .query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+                let (path, meta) = tx.prepare_cached("SELECT path, thread_id, date FROM messages WHERE id = ?")?
+                    .query_row([id], |r| Ok((r.get::<_, String>(0)?, Meta { id: *id, thread_id: r.get(1)?, uid: 0, size: 0, date: r.get(2)?, labels })))?;
+                self.write_meta(&self.dir.join(path), &meta)?;
+            }
+            tx.commit()?;
+        }
+        Ok(())
     }
 
     fn read_meta(&self, message: &Path) -> Option<Meta> {

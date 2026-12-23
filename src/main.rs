@@ -81,17 +81,7 @@ fn run(cli: Cli) -> Result<(Output, Option<Error>)> {
         Command::Vault(c) => vault(&v, c)?,
         Command::Sync { gmail_query, max_mb, refresh_labels } => {
             let account = account(&v)?;
-            let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-            let full = gmail_query.is_none();
-            let r = auth::load(&account).and_then(|password| {
-                sync::run(&v, &account, &password, &sync::Options { gmail_query, max_mb, refresh_labels })
-            });
-            if full {
-                if let Err(e) = v.record_sync(started, r.as_ref()) {
-                    eprintln!("malote: could not save the result for 'malote status': {e}");
-                }
-            }
-            let r = r?;
+            let r = sync::run(&v, &account, &sync::Options { gmail_query, max_mb, refresh_labels }, &|m| eprintln!("{m}"))?;
             let after = (r["complete"] == false).then(sync::incomplete);
             let text = format!("{} new messages, {} in the vault.\n", r["saved"], r["total_in_vault"]);
             return Ok((Output { text, json: r }, after));

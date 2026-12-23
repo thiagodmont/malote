@@ -15,6 +15,7 @@ const VAULT_PASSWORD: &str = "correct horse battery";
 struct Mail {
     date: &'static str,
     labels: String,
+    unread: bool,
     raw: Vec<u8>,
 }
 
@@ -72,14 +73,26 @@ fn serve(sock: TcpStream, s: Arc<Mutex<State>>) -> std::io::Result<()> {
         } else if cmd == "EXAMINE \"[Gmail]/Todos os e-mails\"" {
             write!(o, "* FLAGS (\\Seen)\r\n* 4 EXISTS\r\n* OK [UIDVALIDITY {}] UIDs valid.\r\n", 7 + shift)?;
         } else if cmd.starts_with("UID SEARCH") {
-            let mut uids: Vec<i64> = st.mail.keys().map(|u| u + shift).collect();
+            let which = |f: &dyn Fn(&Mail) -> bool| -> Vec<i64> { st.mail.iter().filter(|(_, m)| f(m)).map(|(u, _)| u + shift).collect() };
+            let mut uids = match cmd.strip_prefix("UID SEARCH ").unwrap() {
+                "FLAGGED" => which(&|m| m.labels.contains("Starred")),
+                "UNSEEN" => which(&|m| m.unread),
+                "ALL" => which(&|_| true),
+                literal => {
+                    assert!(literal.starts_with("CHARSET UTF-8 X-GM-RAW {"), "{literal}");
+                    which(&|m| m.labels.contains("Inbox"))
+                }
+            };
             if let Some((_, n)) = cmd.split_once('{') {
                 w.write_all(b"+ go ahead\r\n")?;
                 let mut q = vec![0; n.trim_end_matches('}').parse().unwrap()];
                 r.read_exact(&mut q)?;
                 r.read_line(&mut String::new())?;
-                st.gmail_query = String::from_utf8(q).unwrap();
-                uids.truncate(1);
+                let q = String::from_utf8(q).unwrap();
+                if q != "in:inbox" {
+                    st.gmail_query = q;
+                    uids = vec![1 + shift];
+                }
             }
             let list: Vec<String> = uids.iter().map(|u| u.to_string()).collect();
             write!(o, "* SEARCH {}\r\n", list.join(" "))?;
@@ -95,8 +108,8 @@ fn serve(sock: TcpStream, s: Arc<Mutex<State>>) -> std::io::Result<()> {
                     }
                 } else {
                     let id = BASE + uid - shift;
-                    write!(o, "* 1 FETCH (X-GM-THRID {} X-GM-MSGID {id} X-GM-LABELS ({}) UID {uid} RFC822.SIZE {} INTERNALDATE \"{}\")\r\n",
-                        BASE + 1, m.labels, m.raw.len(), m.date)?;
+                    write!(o, "* 1 FETCH (X-GM-THRID {} X-GM-MSGID {id} X-GM-LABELS ({}) UID {uid} RFC822.SIZE {} INTERNALDATE \"{}\" FLAGS ({}))\r\n",
+                        BASE + 1, m.labels, m.raw.len(), m.date, if m.unread { "" } else { "\\Seen" })?;
                 }
             }
         } else if cmd != "LOGOUT" {
@@ -118,7 +131,7 @@ impl World {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("keychain")).unwrap();
         let mut mail = BTreeMap::new();
-        let mut add = |uid, date, labels: &str, raw| mail.insert(uid, Mail { date, labels: labels.into(), raw });
+        let mut add = |uid, date, labels: &str, raw| mail.insert(uid, Mail { date, labels: labels.into(), unread: false, raw });
         add(1, "05-Jan-2025 10:00:00 +0000", "\"\\\\Inbox\" Work", crlf(
             "From: Amazon <orders@amazon.com>\nTo: me@gmail.com\nCc: Ana <ana@x.com>\nSubject: Your invoice\nMessage-ID: <1@a>\nMIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=B\n\n--B\nContent-Type: text/plain\n\nTotal 42 dollars\nFrom here on\n--B\nContent-Type: application/pdf\nContent-Disposition: attachment; filename=\"../../evil.pdf\"\nContent-Transfer-Encoding: base64\n\nUERGIQ==\n--B--\n"));
         // 03:00 UTC on 1 February is still 31 January in New York.
@@ -329,6 +342,49 @@ fn sync() {
 }
 
 /// Asking for a new app password when Gmail is only busy sends people the wrong way.
+#[test]
+fn the_inbox_follows_gmail() {
+    let w = World::ready("inbox");
+    let change = |uid: i64, labels: &str, unread: bool| {
+        let mut s = w.s.lock().unwrap();
+        let m = s.mail.get_mut(&uid).unwrap();
+        (m.labels, m.unread) = (labels.into(), unread);
+    };
+    let now = || ["inbox", "starred", "unread", "work"].map(|l| w.ids(&[&format!("label:{l}")]));
+    assert_eq!(now(), [vec![1], vec![], vec![], vec![1]]);
+    let n = w.downloads();
+
+    // Archived, starred, unread: a plain sync notices, without fetching anything.
+    change(1, "Work", false);
+    change(2, "\"\\\\Inbox\" \"\\\\Starred\"", true);
+    change(4, "\"\\\\Inbox\"", true);
+    w.ok(&["sync", "--gmail-query", "from:x"]);
+    assert_eq!(now()[0], [1], "a limited sync looks at nothing else");
+    w.ok(&["sync"]);
+    let new = [vec![4, 2], vec![2], vec![4, 2], vec![1]];
+    assert_eq!(now(), new);
+    assert_eq!(w.downloads(), n, "nothing had to be fetched for this");
+    w.ok(&["reindex"]);
+    assert_eq!(now(), new, "the files know it too");
+    w.ok(&["sync"]);
+    assert_eq!(now(), new);
+
+    // Mail deleted in Gmail is kept but leaves the inbox, also when Gmail renumbers the mailbox.
+    w.s.lock().unwrap().mail.remove(&4);
+    w.ok(&["sync"]);
+    assert_eq!(now(), [vec![2], vec![2], vec![2], vec![1]]);
+    w.s.lock().unwrap().mail.remove(&2);
+    w.s.lock().unwrap().uid_shift = 100;
+    w.ok(&["sync"]);
+    assert_eq!(now(), [vec![], vec![], vec![], vec![1]]);
+    assert_eq!(w.ids(&[]), [4, 3, 2, 1]);
+
+    // New mail arrives with its state.
+    w.s.lock().unwrap().mail.insert(5, Mail { date: "22-Dec-2026 10:00:00 +0000", labels: "\"\\\\Inbox\"".into(), unread: true, raw: b"Subject: new\r\n\r\nx".to_vec() });
+    w.ok(&["sync"]);
+    assert_eq!(now(), [vec![5], vec![], vec![5], vec![1]]);
+}
+
 #[test]
 fn only_a_refused_password_is_a_password_problem() {
     let w = World::new("refused");
@@ -555,7 +611,7 @@ fn status_tells_the_truth_about_the_last_sync() {
     assert_eq!(s["last_complete_sync"], good["last_complete_sync"]);
     assert!(w.ok(&["status"]).out.contains("Temporary System Error"));
     w.s.lock().unwrap().login_reply = None;
-    w.s.lock().unwrap().mail.insert(5, Mail { date: "22-Dec-2026 10:00:00 +0000", labels: "".into(), raw: b"Subject: new\r\n\r\nx".to_vec() });
+    w.s.lock().unwrap().mail.insert(5, Mail { date: "22-Dec-2026 10:00:00 +0000", labels: "".into(), unread: false, raw: b"Subject: new\r\n\r\nx".to_vec() });
     w.s.lock().unwrap().drop.insert(5);
     assert_eq!(w.run(&["sync"]).code, 5);
     let s = status();
