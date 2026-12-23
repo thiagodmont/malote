@@ -105,7 +105,7 @@ malote vault touch-id on
 
 Your Mac's security chip then guards the key, and opens it only for your fingerprint or your Mac's
 password. One touch lasts 15 minutes, for every program that runs malote; `malote vault lock` ends it
-sooner. The vault password still works, and your backups need only that password. The daily sync cannot
+sooner. Turning it off, or changing the password, always needs a new touch. The vault password still works, and your backups need only that password. The daily sync cannot
 touch the sensor, so it does not work together with Touch ID.
 
 ### The password

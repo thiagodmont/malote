@@ -263,6 +263,7 @@ fn vault(v: &Vault, c: VaultCommand) -> Result<Output> {
                 }
                 OnOff::Off if !on => "Touch ID is off already.",
                 OnOff::Off => {
+                    v.need_new_touch()?;
                     // Without a working sensor the password must be enough.
                     if password_stdin {
                         v.unlock(&line()?)?;
@@ -277,6 +278,7 @@ fn vault(v: &Vault, c: VaultCommand) -> Result<Output> {
             Ok(Output { text: format!("{text}\n"), json: json!({ "vault": v.dir, "vault_key_in": place(v)? }) })
         }
         VaultCommand::Password { password_stdin } => {
+            v.need_new_touch()?;
             v.check_key()?;
             let _lock = v.lock()?;
             v.set_password(&new_vault_password(password_stdin)?)?;

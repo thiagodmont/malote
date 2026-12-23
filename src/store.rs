@@ -265,6 +265,15 @@ impl Vault {
         keychain::delete(place, &id)
     }
 
+    /// For changes that outlast the 15 minutes: what the last touch opened is not enough. Without this,
+    /// any program could use those minutes to turn the protection off for good.
+    pub fn need_new_touch(&self) -> Result<()> {
+        if self.uses_touch_id()? {
+            keychain::delete(keychain::SESSION, &self.need_info()?.id)?;
+        }
+        Ok(())
+    }
+
     pub fn uses_touch_id(&self) -> Result<bool> {
         let saved = keychain::load(keychain::VAULT, &self.need_info()?.id)?;
         Ok(saved.is_some_and(|s| s.starts_with(TOUCH_ID)))

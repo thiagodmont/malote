@@ -274,7 +274,8 @@ pub enum VaultCommand {
         long_about = "Ask for a touch before the saved mail can be read.\n\n\
             The Mac's security chip then guards the key, and opens it only for your fingerprint or your\n\
             Mac's password. One touch lasts 15 minutes, for every program that runs malote; 'malote\n\
-            vault lock' ends it sooner. The vault password keeps working, also for your backups.\n\n\
+            vault lock' ends it sooner. Turning this off, or changing the password, always needs a new touch.\n\
+            The vault password keeps working, also for your backups.\n\n\
             Daily sync with 'brew services' cannot touch the sensor, so it does not work together with this.",
         after_help = "Examples:\n  malote vault touch-id on\n  malote vault touch-id off\n\nJSON: {vault, vault_key_in}"
     )]

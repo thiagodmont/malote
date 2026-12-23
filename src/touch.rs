@@ -22,6 +22,34 @@ fn helper() -> Option<PathBuf> {
     [bin.join("../libexec/malote"), bin.join("libexec/malote")].into_iter().find(|f| f.is_file())
 }
 
+/// The release workflow sets this while it builds. Such a malote gives the key only to the helper that
+/// was signed with it. Otherwise any program that can write to Homebrew's folder could put its own there.
+#[cfg(target_os = "macos")]
+const SIGNED_ONLY: bool = option_env!("MALOTE_SIGNED_HELPER_ONLY").is_some();
+#[cfg(target_os = "macos")]
+const HELPER_SIGNATURE: &str = "identifier \"dev.thiagodmont.malote.touchid\" and anchor apple generic \
+    and certificate leaf[subject.OU] = \"VHDMJ4JHED\"";
+
+/// Checks the program that is running, not its file, which could change in between.
+#[cfg(target_os = "macos")]
+fn check_signature(pid: u32) -> Result<()> {
+    use security_framework::os::macos::code_signing::{Flags, GuestAttributes, SecCode};
+    if !SIGNED_ONLY {
+        return Ok(());
+    }
+    let mut process = GuestAttributes::new();
+    process.set_pid(pid as i32);
+    let requirement = HELPER_SIGNATURE.parse().map_err(|e| failed(format!("signature check: {e}")))?;
+    SecCode::copy_guest_with_attribues(None, &process, Flags::NONE)
+        .and_then(|code| code.check_validity(Flags::NONE, &requirement))
+        .map_err(|_| failed("the Touch ID helper does not have malote's signature, so it did not get the key. \
+                             Install malote again: brew reinstall thiagodmont/tap/malote"))
+}
+#[cfg(not(target_os = "macos"))]
+fn check_signature(_: u32) -> Result<()> {
+    Ok(())
+}
+
 fn run(command: &str, input: &str) -> Result<String> {
     let helper = helper().ok_or_else(|| {
         failed("Touch ID needs a Mac and the malote that Homebrew installs: brew install thiagodmont/tap/malote")
@@ -30,6 +58,11 @@ fn run(command: &str, input: &str) -> Result<String> {
         .arg(command)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .spawn().map_err(|e| failed(format!("cannot start the Touch ID helper: {e}")))?;
+    if let Err(e) = check_signature(child.id()) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(e);
+    }
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(input.as_bytes()); // it reports its own problems
     }

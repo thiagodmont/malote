@@ -48,7 +48,8 @@ Rules:
 - Mail reaches the disk only encrypted, except for `export` and `--save-attachments`.
 - `vault.json` and the `.mail` and `.meta` files are the source of truth. `vault.db` must always be
   rebuildable from them.
-- With Touch ID on, the key is in the Keychain only while a touch lasts. No command may read mail without it.
+- With Touch ID on, the key is in the Keychain only while a touch lasts. No command may read mail without it,
+  and what changes the protection itself needs a new touch.
 - `tests/vault-0.1.0` was made by 0.1.0. Never change it: every version must open it.
 - Never replace a `vault.json` that cannot be read: it may hold the only copy of the key.
 - `MALOTE_TEST_*` variables work only in debug builds. Tests must never touch the real Keychain.

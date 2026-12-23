@@ -3,6 +3,7 @@
 # With DEVELOPER_ID set, a macOS binary must be signed with one.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+repo=$PWD
 
 target=${1:?usage: scripts/smoke.sh TARGET}
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
@@ -51,6 +52,16 @@ case $target in
       if otool -L "$file" | tail -n +2 | grep -vE '^\s+(/usr/lib/|/System/)'; then fail "$file needs the libraries above"; fi
       [ "$(lipo -archs "$file")" = "$(lipo -archs malote)" ] || fail "$file is for another processor"
     done
+    # malote gives the key only to a helper with its own Developer ID. The mail is made up.
+    cp -R "$repo/tests/vault-0.1.0" "$tmp/vault"
+    said=$(MALOTE_VAULT_PASSWORD="correct horse battery" MALOTE_NO_TOUCH_ID=1 ./malote --vault "$tmp/vault" vault touch-id on 2>&1) \
+      && fail "Touch ID was turned on without a touch"
+    if [ -n "${DEVELOPER_ID:-}" ]; then
+      if grep -q "signature" <<< "$said"; then fail "the signed helper was refused: $said"; fi
+      codesign --force --sign - --identifier dev.thiagodmont.malote.touchid libexec/malote 2> /dev/null
+      said=$(MALOTE_VAULT_PASSWORD="correct horse battery" MALOTE_NO_TOUCH_ID=1 ./malote --vault "$tmp/vault" vault touch-id on 2>&1) || true
+    fi
+    grep -q "does not have malote's signature" <<< "$said" || fail "a helper with another signature was accepted: $said"
     # The helper starts and answers. Whether there is a Touch ID to use depends on the Mac.
     code=0
     ./libexec/malote available 2> /dev/null || code=$?

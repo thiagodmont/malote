@@ -226,6 +226,12 @@ fn fake_touch_id(w: &World) -> PathBuf {
     f
 }
 
+#[cfg(unix)]
+fn ok_after_touch(w: &World, run: &dyn Fn(&[&str], &str) -> Run) {
+    std::fs::remove_file(w.dir.join("refuse")).unwrap();
+    assert_eq!(run(&["search", "invoice"], "").code, 0);
+}
+
 fn copy_folder(from: &Path, to: &Path) {
     for f in all_files(from) {
         let to = to.join(f.strip_prefix(from).unwrap());
@@ -472,6 +478,15 @@ fn touch_id_guards_the_key() {
     assert!(ok(&["search", "invoice"]).out.contains("Your invoice"));
     ok(&["search", "invoice"]);
     assert_eq!(touches(), before + 1);
+
+    // What would outlast those minutes needs a new touch, even now.
+    std::fs::write(w.dir.join("refuse"), "").unwrap();
+    assert_eq!(run(&["vault", "password", "--password-stdin"], "another password\n").code, 3);
+    ok_after_touch(&w, &run);
+    std::fs::write(w.dir.join("refuse"), "").unwrap();
+    assert_eq!(run(&["vault", "touch-id", "off"], "").code, 2, "refused, and no terminal for the password");
+    assert_eq!(status(), "Touch ID");
+    ok_after_touch(&w, &run);
 
     // An old session, or one from a clock that was changed, does not count.
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
