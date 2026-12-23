@@ -24,7 +24,7 @@ pub const FIELDS: &[Field] = &[
     Field { name: "from", kind: "text", help: "Sender name or address", examples: &["from:amazon", "from:*@github.com"] },
     Field { name: "to", kind: "text", help: "Any recipient, including Cc and Bcc", examples: &["to:ana"] },
     Field { name: "subject", kind: "text", help: "Subject line", examples: &["subject:\"weekly report\""] },
-    Field { name: "label", kind: "label", help: "Whole Gmail label name. System labels: Inbox, Sent, Starred, Important, Draft", examples: &["label:work", "-label:*"] },
+    Field { name: "label", kind: "label", help: "Whole Gmail label name. System labels: Inbox, Unread, Starred, Sent, Important, Draft", examples: &["label:work", "-label:*"] },
     Field { name: "has", kind: "keyword", help: "Only 'attachment'", examples: &["has:attachment"] },
     Field { name: "filename", kind: "text", help: "Attachment file name", examples: &["filename:*.pdf"] },
     Field { name: "size", kind: "size", help: "Message size in b, kb, mb or gb (1 mb = 1,000,000 bytes)", examples: &["size:>5mb", "size:[1mb TO 5mb]"] },

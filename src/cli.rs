@@ -12,7 +12,7 @@ use std::path::PathBuf;
     long_about = "Back up Gmail to your own computer and search it offline.\n\n\
         malote only reads your mailbox: it has no code to send, change or delete mail.\n\
         The saved mail is encrypted with a password you choose.\n\
-        Everything except 'auth login' and 'sync' works offline.",
+        Only 'auth login' and 'sync' need the internet. 'inbox' and 'favorite' also use it to look for changes.",
     disable_help_subcommand = true,
     after_help = "Start here:\n  malote auth login\n  malote sync\n  malote search 'from:amazon invoice'\n\n\
         Agents: run 'malote help --json' for every command, flag, example and exit code.\n\
@@ -37,6 +37,19 @@ pub struct Last {
     pub last: Option<i64>,
 }
 
+#[derive(Args)]
+pub struct Mailbox {
+    /// Only mail that matches, in the same syntax as 'malote search'
+    #[arg(default_value = "", allow_hyphen_values = true)]
+    pub query: String,
+    /// Most messages to print, when it prints a list
+    #[arg(long, default_value_t = 50, value_name = "N")]
+    pub limit: u32,
+    /// Skip this many, to print the next page
+    #[arg(long, default_value_t = 0, value_name = "N")]
+    pub offset: u32,
+}
+
 #[derive(Subcommand)]
 pub enum Command {
     /// Log in, log out, or check the login
@@ -52,7 +65,7 @@ pub enum Command {
         long_about = "Download new mail. Only what is missing is downloaded, newest first.\n\n\
             Run it daily, or let Homebrew do it: brew services start malote\n\
             A big mailbox takes several runs: exit code 5 means run it again.\n\
-            Mail you delete in Gmail stays in the vault. Spam and Trash are not downloaded.",
+            Mail you delete in Gmail stays in the vault, but leaves the inbox. Spam and Trash are not downloaded.",
         after_help = "Examples:\n  malote sync\n  malote sync --gmail-query 'newer_than:7d'\n  malote sync --refresh-labels\n\n\
             JSON: {matching, saved, failed, bytes, complete, total_in_vault}"
     )]
@@ -61,9 +74,9 @@ pub enum Command {
         #[arg(long, value_name = "SEARCH")]
         gmail_query: Option<String>,
         /// Stop after about this many MB, to stay under Gmail's daily limit
-        #[arg(long, default_value_t = 2000, value_name = "MB")]
+        #[arg(long, default_value_t = crate::sync::MAX_MB, value_name = "MB")]
         max_mb: u32,
-        /// Also update the labels of mail that is already saved
+        /// Also update your own labels on saved mail. The inbox, stars and unread mail are always updated
         #[arg(long)]
         refresh_labels: bool,
     },
@@ -78,6 +91,27 @@ pub enum Command {
             JSON: {vault, account, vault_key_in, messages, last_complete_sync, last_attempt, last_result, last_error}"
     )]
     Status,
+
+    /// Read your inbox in the terminal
+    #[command(
+        long_about = "Read your inbox in the terminal. The arrow keys move, Enter opens an email, and ? shows all keys.\n\n\
+            The saved mail shows at once, while malote checks Gmail for changes in the background.\n\
+            malote never changes your mailbox: an email that you open here stays unread in Gmail.\n\n\
+            With --json, or when the output is not a terminal, it prints a list like 'malote search'\n\
+            and does not check Gmail. Unread mail has the label Unread.",
+        after_help = "Examples:\n  malote inbox\n  malote inbox 'from:github' --json\n  malote inbox label:unread --json --limit 10\n\n\
+            JSON: {query, understood_as, count, more, untrusted, messages: [{id, thread_id, date, from, to, subject, labels, attachments, size, path, preview}]}"
+    )]
+    Inbox(Mailbox),
+
+    /// Read your starred mail in the terminal
+    #[command(
+        visible_aliases = ["favorites", "starred"],
+        long_about = "Read your starred mail in the terminal. It works like 'malote inbox'.",
+        after_help = "Examples:\n  malote favorite\n  malote favorite --json\n\n\
+            JSON: {query, understood_as, count, more, untrusted, messages: [{id, thread_id, date, from, to, subject, labels, attachments, size, path, preview}]}"
+    )]
+    Favorite(Mailbox),
 
     /// Find messages in the vault, offline
     #[command(
@@ -230,7 +264,8 @@ pub enum Auth {
             3. The first time, choose a vault password. It encrypts the saved mail, and opens your\n\
             \x20  backups on another computer. Nobody can recover it, so keep it in a safe place",
         after_help = "Examples:\n  malote auth login me@gmail.com\n  malote auth login me@gmail.com --password-stdin\n\n\
-            Only this command and 'malote vault' ask questions in the terminal. With Touch ID on, any\n\
+            Only this command and 'malote vault' ask questions in the terminal, and only 'malote inbox' and\n\
+            'malote favorite' wait for keys, never with --json. With Touch ID on, any\n\
             command that reads mail can show its window.\nJSON: {account, stored_in, vault_key_in}"
     )]
     Login {

@@ -16,7 +16,7 @@ use crate::{parse, touch};
 use rusqlite::{functions::FunctionFlags, params, Connection, OpenFlags};
 use serde_json::{json, Value};
 use std::cell::{Cell, OnceCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -272,6 +272,13 @@ impl Vault {
         self.new_touch.set(true);
     }
 
+    /// The same open vault, for another thread.
+    pub fn another(&self) -> Result<Vault> {
+        let v = Vault::new(self.dir.clone());
+        let _ = v.key.set(Key::from_hex(&self.key()?.to_hex()).expect("it was a key"));
+        Ok(v)
+    }
+
     pub fn uses_touch_id(&self) -> Result<bool> {
         let saved = keychain::load(keychain::VAULT, &self.need_info()?.id)?;
         Ok(saved.is_some_and(|s| s.starts_with(TOUCH_ID)))
@@ -430,10 +437,29 @@ impl Vault {
             let m = format!("no mail in {} yet. Run 'malote auth login', then 'malote sync'.", self.dir.display());
             return Err(Error::new(Kind::NotFound, m));
         }
-        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        configure(&db, self.key()?)?;
+        let open = || -> Result<Connection> {
+            let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            configure(&db, self.key()?)?;
+            Ok(db)
+        };
+        let mut db = open()?;
+        // A sync that was stopped in the middle of a write left its journal. Only a connection that can
+        // write is able to undo that write.
+        if db.query_row("PRAGMA user_version", [], |_| Ok(())).is_err_and(|e| e.sqlite_error_code() == Some(rusqlite::ErrorCode::ReadOnly)) {
+            drop(db);
+            drop(self.write()?);
+            db = open()?;
+        }
         check_version(&db)?;
         Ok(db)
+    }
+
+    /// Make an empty index if there is none, so that the first sync can be watched.
+    pub fn prepare(&self) -> Result<()> {
+        if !self.db_path().exists() {
+            self.write()?;
+        }
+        Ok(())
     }
 
     pub fn write(&self) -> Result<Connection> {
@@ -524,6 +550,35 @@ impl Vault {
         write_atomic(&path, &self.key()?.seal(&file_name(&path), &text)?, false)
     }
 
+    /// Make a label that Gmail changes often true again: exactly the messages in `uids` have it. Mail that
+    /// Gmail did not list in this sync (it has no uid) loses it only when `complete`.
+    pub fn follow_label(&self, db: &Connection, label: &str, uids: &HashSet<i64>, complete: bool) -> Result<()> {
+        let pairs = |sql: &str| -> Result<Vec<(i64, Option<i64>)>> {
+            let v = db.prepare(sql)?.query_map([label], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+            Ok(v)
+        };
+        let gone = pairs("SELECT id, uid FROM messages WHERE id IN (SELECT message_id FROM labels WHERE label = ?)")?;
+        let new = pairs("SELECT id, uid FROM messages WHERE uid IS NOT NULL AND id NOT IN (SELECT message_id FROM labels WHERE label = ?)")?;
+        let gone = gone.into_iter().filter(|(_, uid)| uid.map_or(complete, |u| !uids.contains(&u)));
+        let new = new.into_iter().filter(|(_, uid)| uid.is_some_and(|u| uids.contains(&u)));
+        let mut changes: Vec<(i64, bool)> = gone.map(|(id, _)| (id, false)).chain(new.map(|(id, _)| (id, true))).collect();
+        changes.sort_unstable_by(|a, b| b.cmp(a)); // newest first
+        for some in changes.chunks(200) {
+            let tx = db.unchecked_transaction()?;
+            for (id, add) in some {
+                let sql = if *add { "INSERT INTO labels VALUES(?, ?)" } else { "DELETE FROM labels WHERE message_id = ? AND label = ?" };
+                tx.prepare_cached(sql)?.execute(params![id, label])?;
+                let labels = tx.prepare_cached("SELECT label FROM labels WHERE message_id = ? ORDER BY label")?
+                    .query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+                let (path, meta) = tx.prepare_cached("SELECT path, thread_id, date FROM messages WHERE id = ?")?
+                    .query_row([id], |r| Ok((r.get::<_, String>(0)?, Meta { id: *id, thread_id: r.get(1)?, uid: 0, size: 0, date: r.get(2)?, labels })))?;
+                self.write_meta(&self.dir.join(path), &meta)?;
+            }
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
     fn read_meta(&self, message: &Path) -> Option<Meta> {
         let v: Value = serde_json::from_slice(&self.open_file(&message.with_extension("meta")).ok()??).ok()?;
         let id = |k: &str| v[k].as_str()?.parse().ok();
@@ -612,4 +667,35 @@ pub fn insert(db: &Connection, id: i64, meta: Option<&Meta>, path: &str, raw: &[
     db.prepare_cached("INSERT INTO search(rowid, subject, sender, recipients, body) VALUES(?,?,?,?,?)")?
         .execute(params![id, p.subject, sender, to, p.body + &names])?;
     set_labels(db, id, meta.map_or(&[], |m| m.labels.as_slice()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_write_cut_in_half_is_undone() {
+        let dir = std::env::temp_dir().join(format!("malote-journal-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let v = Vault::new(dir.join("a"));
+        v.create("me@gmail.com", "correct horse battery").unwrap();
+        let db = v.write().unwrap();
+        db.execute_batch("INSERT INTO state VALUES('x', 'before')").unwrap();
+        // More than fits in memory, so SQLite starts to change the file before the end.
+        db.execute_batch("BEGIN; UPDATE state SET value = 'after'").unwrap();
+        for i in 0..60_000 {
+            db.execute("INSERT INTO labels VALUES(?, ?)", params![i, "x".repeat(200)]).unwrap();
+        }
+        // What is on disk now is what is left when the program is killed here.
+        make_dir(&dir.join("b")).unwrap();
+        for f in ["vault.json", "vault.db", "vault.db-journal"] {
+            fs::copy(dir.join("a").join(f), dir.join("b").join(f)).unwrap();
+        }
+        let left = Vault::new(dir.join("b"));
+        left.key.set(Key::from_hex(&v.key().unwrap().to_hex()).unwrap()).ok().unwrap();
+        let get = |sql: &str| left.read().unwrap().query_row(sql, [], |r| r.get::<_, String>(0)).unwrap();
+        assert_eq!(get("SELECT value FROM state"), "before");
+        assert_eq!(get("SELECT CAST(count(*) AS TEXT) FROM labels"), "0");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }
