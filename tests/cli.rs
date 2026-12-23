@@ -394,7 +394,12 @@ fn the_inbox_follows_gmail() {
     assert_eq!(now(), [vec![], vec![], vec![], vec![1]]);
     assert_eq!(w.ids(&[]), [4, 3, 2, 1]);
 
-    // New mail arrives with its state.
+    // New mail arrives with its state, also in a limited sync (the fake one finds uid 1).
+    let limited = World::new("inbox-limited");
+    limited.s.lock().unwrap().mail.get_mut(&1).unwrap().unread = true;
+    limited.ok(&["auth", "login", "me@gmail.com"]);
+    limited.ok(&["sync", "--gmail-query", "from:x"]);
+    assert_eq!(limited.ids(&["label:unread label:inbox"]), [1]);
     w.s.lock().unwrap().mail.insert(5, Mail { date: "22-Dec-2026 10:00:00 +0000", labels: "\"\\\\Inbox\"".into(), unread: true, thread: 1, raw: b"Subject: new\r\n\r\nx".to_vec() });
     w.ok(&["sync"]);
     assert_eq!(now(), [vec![5], vec![], vec![5], vec![1]]);
