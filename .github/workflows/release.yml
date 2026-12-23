@@ -1,0 +1,35 @@
+# Push a tag such as v0.1.0 to build the binaries in public. Each one gets a checksum and a signed
+# record of the exact commit it came from. Check it with: gh attestation verify FILE --repo OWNER/REPO
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-latest, target: x86_64-apple-darwin }
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }} && rustup default stable
+      - run: cargo build --locked --release --target ${{ matrix.target }}
+      - run: |
+          name="malote-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          tar -czf "$name.tar.gz" -C "target/${{ matrix.target }}/release" malote
+          shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "*.tar.gz"
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --draft --title "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" || true
+          gh release upload "$GITHUB_REF_NAME" *.tar.gz *.sha256 --repo "$GITHUB_REPOSITORY"

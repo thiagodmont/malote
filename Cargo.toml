@@ -1,0 +1,36 @@
+[package]
+name = "malote"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+description = "Back up Gmail to your own computer and search it offline. One binary, read-only access."
+license = "MIT"
+readme = "README.md"
+keywords = ["gmail", "email", "backup", "search", "cli"]
+categories = ["command-line-utilities", "email"]
+
+# Every dependency is listed with its job. Please keep this list short.
+[dependencies]
+# Command line parsing and --help
+clap = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
+# Reading email: MIME, character sets, HTML to text
+mail-parser = "0.11"
+# Hidden password prompt
+rpassword = "7.5"
+# SQLite, compiled into the binary
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache", "functions", "limits"] }
+# TLS encryption
+rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs", "tls12", "prefer-post-quantum"] }
+# JSON output
+serde_json = "1"
+# Mozilla's list of trusted certificate authorities
+webpki-roots = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# macOS Keychain
+security-framework = "3.7"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
