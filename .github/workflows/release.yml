@@ -91,12 +91,15 @@ jobs:
           retention-days: 7
 
   sign:
-    # The only job with the signing key. It runs no cargo, so nothing we build from can reach the key.
+    # The only job with the signing key. It runs no cargo and never starts malote, so neither the code
+    # we build from nor what we built can reach the key.
     needs: build
     runs-on: macos-latest
     timeout-minutes: 15
     # Pull requests and other branches get an environment without secrets, and sign ad hoc.
     environment: ${{ (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main') && 'release' || 'dry-run' }}
+    outputs:
+      developer_id: ${{ steps.certificate.outputs.developer_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -105,6 +108,7 @@ jobs:
       # A keychain of its own, deleted at the end. The partition list lets codesign use the key without
       # a dialog nobody would answer. Apple's intermediate certificate, pinned, completes the chain.
       - name: The Developer ID certificate, in a temporary keychain
+        id: certificate
         env:
           P12: ${{ secrets.MACOS_SIGNING_P12 }}
           P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
@@ -138,6 +142,7 @@ jobs:
             echo "::error::MACOS_SIGNING_P12 must hold exactly one valid Developer ID Application identity"; exit 1
           fi
           echo "MACOS_SIGNING_IDENTITY=$ids" >> "$GITHUB_ENV"
+          echo "developer_id=yes" >> "$GITHUB_OUTPUT"
       - name: Sign and package
         run: |
           for target in aarch64-apple-darwin x86_64-apple-darwin; do
@@ -149,9 +154,6 @@ jobs:
           kc="$RUNNER_TEMP/signing.keychain-db"
           if [ -f "$kc" ]; then security delete-keychain "$kc"; fi
           rm -f "$RUNNER_TEMP/signing.p12"
-      # Only now does anything we built run in this job.
-      - run: |
-          for target in aarch64-apple-darwin x86_64-apple-darwin; do scripts/smoke.sh "$target"; done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: archive-macos
@@ -159,9 +161,25 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  smoke-macos:
+    # The signed archives as users get them, in a job without secrets.
+    needs: sign
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: archive-macos
+          path: dist
+      - env:
+          DEVELOPER_ID: ${{ needs.sign.outputs.developer_id }}
+        run: |
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do scripts/smoke.sh "$target"; done
+
   formula:
     # Also in a dry run, so a broken formula is found before the release.
-    needs: [build, sign]
+    needs: [build, smoke-macos]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

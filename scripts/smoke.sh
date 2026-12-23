@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Check a release archive the way a user gets it: unpack it and run the binary, offline.
+# With DEVELOPER_ID set, a macOS binary must be signed with one.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -39,7 +40,7 @@ case $target in
     grep -qE '^CodeDirectory .*flags=0x[0-9a-f]+\([a-z,-]*runtime' <<< "$info" || fail "no hardened runtime"
     entitlements=$(codesign -d --entitlements - malote 2> /dev/null)
     [ -z "$entitlements" ] || fail "it has entitlements, which can weaken the hardened runtime"
-    if [ -n "${MACOS_SIGNING_IDENTITY:-}" ]; then
+    if [ -n "${DEVELOPER_ID:-}" ]; then
       grep -q "^Authority=Developer ID Application: " <<< "$info" || fail "not signed with a Developer ID"
       grep -q "^Timestamp=" <<< "$info" || fail "the signature has no timestamp"
     fi
