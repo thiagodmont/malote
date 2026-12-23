@@ -42,12 +42,27 @@ brew services start malote     # after one 'malote sync' of your own, so macOS c
 malote status                  # when the last sync was, and what went wrong if it failed
 ```
 
-Homebrew syncs only `~/malote`. While a first download needs several days, `brew services` may show an
+While a first download needs several days, `brew services` may show an
 error (code 5). That is normal; `malote status` tells you more.
 
 Two-factor login does not get in the way: Gmail does not ask for a code with an app password. The app
 password page is missing if your account uses only security keys for two-factor, has Advanced
 Protection, or belongs to a company or school. Those accounts are not supported yet.
+
+## Choose where the mail is stored
+
+It is `~/malote` until you choose another folder, for example on an external drive. This is done once, and
+every command uses it from then on, also the daily sync:
+
+```
+malote vault move /Volumes/USB/mail                 # copy the mail there, and use it from now on
+malote config set storage_dir /Volumes/USB/mail     # use a folder that already holds the mail
+malote config                                       # which folder it is now
+```
+
+`vault move` leaves the old folder for you to delete. While the drive is not connected, commands say so and
+change nothing, and the next sync catches up. An external drive can be lost or break, so keep a
+[second copy](#keep-a-second-copy) somewhere else. macOS may ask once whether malote may use the drive.
 
 ## Read
 
@@ -137,7 +152,7 @@ keeps the old password until the next `malote backup` to it.
 | **Network** | Connects only to `imap.gmail.com`, port 993, encrypted, and refuses untrusted certificates. No telemetry, no update checks. Images and links in emails are never loaded. |
 | **Gmail commands** | `LOGIN`, `LIST`, `EXAMINE` (read-only open), `UID SEARCH`, `UID FETCH`, `LOGOUT`. All of them are in [`src/imap.rs`](src/imap.rs). |
 | **App password and vault key** | Kept in the macOS Keychain. Never in a plain file, a log or a command argument. |
-| **Files** | `~/malote`, encrypted and readable only by you. Change it with `--vault` or `MALOTE_DIR`. |
+| **Files** | `~/malote` or the folder you choose, encrypted. For a single command, use `--vault` or `MALOTE_DIR`. The choice is in `~/.config/malote/settings.json`. |
 
 What it does **not** protect against:
 

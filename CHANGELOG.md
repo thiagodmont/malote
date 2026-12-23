@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0
+
+- The mail can be stored in another folder, such as an external drive. `malote vault move FOLDER` copies it
+  there and uses it from then on, and `malote config set storage_dir FOLDER` uses a folder that already holds
+  it. The daily sync follows too. `malote config` shows the setting.
+- While that drive is not connected, commands say so instead of asking you to log in.
+
 ## 0.3.0
 
 - `malote inbox` and `malote favorite`: read your inbox and starred mail in the terminal, with the open email

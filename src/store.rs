@@ -272,9 +272,9 @@ impl Vault {
         self.new_touch.set(true);
     }
 
-    /// The same open vault, for another thread.
-    pub fn another(&self) -> Result<Vault> {
-        let v = Vault::new(self.dir.clone());
+    /// The same open vault, for another thread or in another folder.
+    pub fn another(&self, dir: &Path) -> Result<Vault> {
+        let v = Vault::new(dir.into());
         let _ = v.key.set(Key::from_hex(&self.key()?.to_hex()).expect("it was a key"));
         Ok(v)
     }

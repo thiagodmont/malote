@@ -10,6 +10,8 @@ Run `malote help --json` once. It describes every command, flag, example, JSON s
 - `malote fields --json` lists the search fields. `malote schema` has the tables for `malote query`.
 - Add `--explain` to `search` to check how a query was understood.
 - Ids are strings in JSON. Do not convert them to floating point numbers.
+- Exit code 4 with "Connect the drive" means the mail is on a drive that is away. Tell the user. Do not log in
+  again and do not change `storage_dir`.
 - Exit code 5 from `sync` means more mail is waiting: run it again, later if it reached its limit.
 - Exit code 3 means the user must run `malote auth login` or `malote vault unlock`; the message says
   which. Do not ask for their passwords yourself.
@@ -33,6 +35,7 @@ cargo clippy --all-targets
 | `src/commands.rs` | What the offline commands do |
 | `src/query.rs` | The search language: text to tree to SQL |
 | `src/screen.rs` | The full-screen inbox and favorites |
+| `src/settings.rs` | `malote config`: which folder holds the mail |
 | `src/sync.rs` | Decides what to download, and follows the inbox, stars and unread mail |
 | `src/imap.rs` | The Gmail connection |
 | `src/store.rs` | Files and database |
