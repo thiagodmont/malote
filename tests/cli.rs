@@ -787,6 +787,101 @@ fn a_vault_from_0_1_0_still_works() {
 }
 
 #[test]
+fn the_mail_can_live_on_another_drive() {
+    let w = World::ready("drive");
+    let free = |args: &[&str], keys: Option<&str>| {
+        let mut c = w.command(args);
+        c.env_remove("MALOTE_DIR").env("MALOTE_APP_PASSWORD", PASSWORD).env("MALOTE_VAULT_PASSWORD", VAULT_PASSWORD);
+        if let Some(k) = keys {
+            c.env("MALOTE_TEST_SCREEN", k);
+        }
+        World::finish(c, "")
+    };
+    let run = |args: &[&str]| free(args, None);
+    let used = || run(&["status", "--json"]).json()["vault"].as_str().unwrap().to_string();
+    // The usual place is ~/malote, and HOME is w.dir here.
+    std::fs::rename(w.vault(), w.dir.join("malote")).unwrap();
+    assert!(used().ends_with("/malote"));
+    let drive = w.dir.join("T7");
+    let mail = drive.join("mail");
+    let to = mail.to_str().unwrap();
+
+    // Nothing changes when the move cannot work.
+    assert_eq!(run(&["vault", "move", to]).code, 4, "the drive is not connected");
+    std::fs::create_dir_all(&mail).unwrap();
+    let r = run(&["config", "set", "storage_dir", to]);
+    assert!(r.code == 2 && r.err.contains("vault move"), "{}", r.err);
+    std::fs::write(mail.join("photo.jpg"), "x").unwrap();
+    let r = run(&["vault", "move", to]);
+    assert!(r.code == 2 && r.err.contains("holds other files"), "{}", r.err);
+    assert_eq!(run(&["config", "set", "storage_dir", to]).code, 2);
+    std::fs::remove_file(mail.join("photo.jpg")).unwrap();
+    assert!(used().ends_with("/malote"));
+
+    // One command, and everything uses the new folder from then on.
+    let r = run(&["vault", "move", to, "--json"]);
+    assert!(r.code == 0 && r.json()["copied"] == 4, "{}{}", r.out, r.err);
+    assert!(used().ends_with("/T7/mail"));
+    std::fs::remove_dir_all(w.dir.join("malote")).unwrap();
+    assert_eq!(run(&["search", "", "--json"]).json()["count"], 4);
+    w.deliver(5, 5, "22-Dec-2026 10:00:00 +0000", "Inbox", true, "Subject: new\n\nx\n");
+    assert_eq!(run(&["sync", "--json"]).json()["saved"], 1);
+    assert!(find(&mail, &format!("{}.mail", id(5))).is_some());
+    assert!(free(&["inbox"], Some("90x20 sync")).out.contains("1 of 2"));
+
+    // A drive that is away is not a new user: nothing asks to log in or starts another vault.
+    let away = w.dir.join("unplugged");
+    std::fs::rename(&drive, &away).unwrap();
+    for args in [&["sync"][..], &["search", "x"], &["status"], &["inbox"], &["auth", "login", "me@gmail.com"], &["reindex"], &["vault", "move", "/tmp/x"]] {
+        let r = run(args);
+        assert!(r.code == 4 && r.err.contains("Connect the drive"), "{args:?} {}", r.err);
+    }
+    assert!(!w.dir.join("malote").exists() && !drive.exists());
+    let r = run(&["config"]);
+    assert!(r.code == 0 && r.out.contains("/T7/mail") && r.out.contains("is the drive connected?"), "{}", r.out);
+    assert_eq!(run(&["fields"]).code + run(&["schema"]).code + run(&["help"]).code, 0);
+    std::fs::rename(&away, &drive).unwrap();
+    assert_eq!(run(&["stats", "--json"]).json()["count"], 5);
+
+    let c = run(&["config", "--json"]).json();
+    assert!(c["storage_dir"]["from"] == "config" && c["storage_dir"]["exists"] == true, "{c}");
+    assert_eq!(w.ok(&["configs", "--json"]).json()["storage_dir"]["from"], "environment");
+    // A flag and MALOTE_DIR win, and a vault can be used where it is.
+    let copy = w.dir.join("copy");
+    assert_eq!(run(&["backup", copy.to_str().unwrap()]).code, 0);
+    assert!(run(&["status", "--json", "--vault", copy.to_str().unwrap()]).out.contains("/copy"));
+    assert_eq!(w.run(&["status"]).code, 3, "MALOTE_DIR is an empty folder");
+    let r = w.run(&["config", "set", "storage_dir", copy.to_str().unwrap()]);
+    assert!(r.code == 0 && r.err.contains("MALOTE_DIR is set"), "{}", r.err);
+    assert!(used().ends_with("/copy"));
+
+    // A damaged setting stops everything, and can be replaced.
+    let file = w.dir.join(".config/malote/settings.json");
+    for bad in ["", "{}", "{\"storage_dir\": \"mail\"}"] {
+        std::fs::write(&file, bad).unwrap();
+        let r = run(&["sync"]);
+        assert!(r.code == 1 && r.err.contains("settings.json is damaged"), "{}", r.err);
+    }
+    assert_eq!(run(&["config", "set", "storage_dir", to]).code, 0);
+    assert!(used().ends_with("/T7/mail"));
+}
+
+#[test]
+fn a_new_user_can_start_on_another_drive() {
+    let w = World::new("drive-first");
+    let run = |args: &[&str]| {
+        let mut c = w.command(args);
+        c.env_remove("MALOTE_DIR").env("MALOTE_APP_PASSWORD", PASSWORD).env("MALOTE_VAULT_PASSWORD", VAULT_PASSWORD);
+        World::finish(c, "")
+    };
+    let r = run(&["config", "set", "storage_dir", w.dir.join("mail").to_str().unwrap()]);
+    assert!(r.code == 0 && r.out.contains("auth login"), "{}{}", r.out, r.err);
+    assert_eq!(run(&["auth", "login", "me@gmail.com"]).code, 0);
+    assert_eq!(run(&["sync"]).code, 0);
+    assert!(w.dir.join("mail/vault.json").exists() && !w.dir.join("malote").exists());
+}
+
+#[test]
 fn damaged_files_are_reported_and_downloaded_again() {
     let w = World::ready("damaged");
     let mail = |n| find(&w.vault(), &format!("{}.mail", id(n))).unwrap();

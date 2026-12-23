@@ -567,7 +567,7 @@ impl<'a> App<'a> {
         if self.check.is_some() {
             return;
         }
-        let vault = match self.vault.another() {
+        let vault = match self.vault.another(&self.vault.dir) {
             Ok(v) => v,
             Err(e) => return self.message = Some(e.message),
         };

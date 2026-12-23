@@ -432,6 +432,18 @@ pub fn reindex(v: &Vault) -> Result<(Output, Option<Error>)> {
     Ok((Output { text: format!("Indexed {count} messages.\n"), json: json!({ "count": count, "damaged": damaged }) }, after))
 }
 
+/// Before the copy replaces the original, it must open and hold as much.
+pub fn check_copy(v: &Vault, dest: &Path) -> Result<()> {
+    let copy = v.another(dest)?;
+    let count = |v: &Vault| -> Result<(i64, usize)> {
+        Ok((v.read()?.query_row("SELECT count(*) FROM messages", [], |r| r.get(0))?, v.files()?.len()))
+    };
+    if count(v)? != count(&copy)? {
+        return Err(failed("the copy is not complete, so nothing was changed. If a sync was running, try again."));
+    }
+    Ok(())
+}
+
 pub fn backup(v: &Vault, dest: &Path) -> Result<Output> {
     let db = v.read()?;
     let _lock = v.lock()?;
@@ -502,7 +514,7 @@ pub fn help(path: &[String]) -> Result<Output> {
         "output": "Data goes to stdout and messages to stderr. With --json an error is {error: {code, message}} on stderr.",
         "safety": UNTRUSTED,
         "exit_codes": codes,
-        "environment": { "MALOTE_DIR": "Folder that holds the mail",
+        "environment": { "MALOTE_DIR": "Folder that holds the mail. Wins over storage_dir in 'malote config'",
                          (crate::auth::ENV_PASSWORD): "App password to use instead of the Keychain",
                          (crate::auth::ENV_VAULT_PASSWORD): "Vault password to use instead of the Keychain",
                          (crate::touch::ENV_NO_TOUCH): "Set to 1 to fail with exit code 3 instead of showing a Touch ID window" },

@@ -9,17 +9,18 @@ mod imap;
 mod parse;
 mod query;
 mod screen;
+mod settings;
 mod store;
 mod sync;
 mod touch;
 
 use clap::Parser;
-use cli::{Auth, Cli, Command, Mailbox, OnOff, VaultCommand};
+use cli::{Auth, Cli, Command, ConfigCommand, Mailbox, OnOff, Setting, VaultCommand};
 use commands::Output;
 use error::{usage, Error, Kind, Result};
 use serde_json::json;
 use std::io::{BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use store::{KeyPlace, Vault};
 
@@ -58,18 +59,24 @@ fn report(e: &Error, as_json: bool) -> ExitCode {
     ExitCode::from(e.kind as u8)
 }
 
-fn vault_dir(flag: Option<PathBuf>) -> Result<PathBuf> {
-    let env = |k| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let dir = match flag.or_else(|| env("MALOTE_DIR")) {
-        Some(d) => d,
-        None => env("HOME").or_else(|| env("USERPROFILE")).ok_or_else(|| usage("use --vault DIR"))?.join("malote"),
-    };
-    Ok(std::path::absolute(dir)?)
-}
-
 /// The output, and an error to report after it, for work that was done only in part.
 fn run(cli: Cli) -> Result<(Output, Option<Error>)> {
-    let v = Vault::new(vault_dir(cli.vault)?);
+    // These must work without the folder: they only explain, or replace the choice.
+    match cli.command {
+        Command::Help { command } => return Ok((commands::help(&command)?, None)),
+        Command::Schema => return Ok((commands::schema(), None)),
+        Command::Fields => return Ok((commands::fields(), None)),
+        Command::Config { change: None } => return Ok((settings::show(cli.vault)?, None)),
+        Command::Config { change: Some(ConfigCommand::Set { name: Setting::StorageDir, value }) } => {
+            return Ok((set_storage_dir(cli.vault, &value)?, None));
+        }
+        _ => {}
+    }
+    let (dir, from) = settings::folder(cli.vault)?;
+    if from == settings::From::Config {
+        settings::check_connected(&dir)?;
+    }
+    let v = Vault::new(dir);
     let out = match cli.command {
         Command::Auth(Auth::Login { email, password_stdin }) => login(&v, email, password_stdin)?,
         Command::Auth(Auth::Status { check }) => status(&v, check)?,
@@ -98,12 +105,10 @@ fn run(cli: Cli) -> Result<(Output, Option<Error>)> {
         }
         Command::Stats { query, last, by, over, top } => commands::stats(&v, &query, last.last, by, over, top)?,
         Command::Query { sql, limit, timeout } => commands::sql(&v, &sql, limit, timeout)?,
-        Command::Schema => commands::schema(),
-        Command::Fields => commands::fields(),
         Command::Export { file, query, last, eml } => return commands::export(&v, &file, &query, last.last, eml),
         Command::Backup { folder } => commands::backup(&v, &folder)?,
         Command::Reindex => return commands::reindex(&v),
-        Command::Help { command } => commands::help(&command)?,
+        Command::Schema | Command::Fields | Command::Help { .. } | Command::Config { .. } => unreachable!("done above"),
     };
     Ok((out, None))
 }
@@ -228,9 +233,41 @@ fn status(v: &Vault, check: bool) -> Result<Output> {
     })
 }
 
+/// Switch to a folder that holds the mail already, or to an empty one before the first login.
+fn set_storage_dir(flag: Option<PathBuf>, folder: &Path) -> Result<Output> {
+    let new = Vault::new(settings::destination(folder)?);
+    let account = new.account()?;
+    if account.is_none() {
+        // A setting that cannot be read, or a drive that is away, says nothing about other mail.
+        if let Some(old) = settings::folder(flag).ok().map(|(dir, _)| Vault::new(dir)).filter(|v| v.dir != new.dir && v.account().ok().flatten().is_some()) {
+            let m = format!("there is no mail in {}. To take your mail there from {}, run 'malote vault move FOLDER'.", new.dir.display(), old.dir.display());
+            return Err(usage(m));
+        }
+        store::make_dir(&new.dir)?;
+    }
+    settings::choose(&new.dir)?;
+    let next = match account {
+        None => "Next: malote auth login",
+        Some(_) if place(&new)? == "locked" => "Next: malote vault unlock",
+        Some(_) => "Your mail is there already.",
+    };
+    Ok(Output { text: format!("malote now uses {}. {next}\n", new.dir.display()), json: json!({ "storage_dir": new.dir, "account": account }) })
+}
+
 fn vault(v: &Vault, c: VaultCommand) -> Result<Output> {
     let dir = v.dir.display();
     match c {
+        VaultCommand::Move { folder } => {
+            account(v)?;
+            let new = Vault::new(settings::destination(&folder)?);
+            eprintln!("Copying the mail to {}. This can take a while.", new.dir.display());
+            let copied = commands::backup(v, &new.dir)?.json["copied"].clone();
+            commands::check_copy(v, &new.dir)?;
+            settings::choose(&new.dir)?;
+            let text = format!("Your mail is now in {}, and malote uses it from now on.\n\
+                The old copy is still in {dir}. Delete that folder once you have seen that everything works.\n", new.dir.display());
+            Ok(Output { text, json: json!({ "vault": new.dir, "copied": copied, "old_folder": v.dir }) })
+        }
         VaultCommand::Unlock { password_stdin } => {
             if !auth::keychain::available() {
                 let m = format!("there is no keychain to keep the key in. Set {} instead.", auth::ENV_VAULT_PASSWORD);

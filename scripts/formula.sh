@@ -64,7 +64,7 @@ $intel_linux
         malote sync
       On a Mac, to sync every day at 9:00, or when it next wakes up:
         brew services start malote
-      Your mail is kept in ~/malote. Uninstalling malote does not remove it.
+      Your mail is kept in ~/malote, or where 'malote vault move' puts it. Uninstalling malote does not remove it.
     EOS
   end
 

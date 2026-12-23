@@ -1,6 +1,6 @@
 [package]
 name = "malote"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 rust-version = "1.98"
 description = "Back up Gmail to your own computer and search it offline. One binary, read-only access."

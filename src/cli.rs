@@ -20,7 +20,7 @@ use std::path::PathBuf;
         3 login needed or vault locked, 4 not found, 5 sync incomplete."
 )]
 pub struct Cli {
-    /// Folder that holds the mail [default: MALOTE_DIR, or ~/malote]
+    /// Folder that holds the mail [default: MALOTE_DIR, storage_dir from 'malote config', or ~/malote]
     #[arg(long, global = true, value_name = "DIR")]
     pub vault: Option<PathBuf>,
     /// Print JSON instead of text. Errors become JSON on stderr
@@ -56,9 +56,23 @@ pub enum Command {
     #[command(subcommand)]
     Auth(Auth),
 
-    /// Unlock or lock the saved mail, or change its password
+    /// Unlock, lock or move the saved mail, or change its password
     #[command(subcommand)]
     Vault(VaultCommand),
+
+    /// Show the settings, or change where the mail is stored
+    #[command(
+        visible_alias = "configs",
+        long_about = "Show the settings, or change where the mail is stored.\n\n\
+            They are saved once on this computer, and every command uses them, also the daily sync.\n\
+            --vault and MALOTE_DIR win over storage_dir.",
+        after_help = "Examples:\n  malote config\n  malote config set storage_dir /Volumes/USB/mail\n\n\
+            'from' is default, config, environment or flag.\nJSON: {storage_dir: {value, from, exists}, file}"
+    )]
+    Config {
+        #[command(subcommand)]
+        change: Option<ConfigCommand>,
+    },
 
     /// Download new mail
     #[command(
@@ -288,6 +302,32 @@ pub enum Auth {
     Logout,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+pub enum Setting {
+    /// Folder that holds the mail
+    #[value(name = "storage_dir")]
+    StorageDir,
+}
+
+#[derive(Subcommand)]
+pub enum ConfigCommand {
+    /// Change a setting, from now on
+    #[command(
+        long_about = "Change a setting, from now on.\n\n\
+            storage_dir must be a folder that already holds your mail, such as a drive from another\n\
+            computer or a backup. Before the first login it can also be a new or empty folder.\n\
+            Nothing is copied: 'malote vault move' takes your mail to a new folder and sets this too.",
+        after_help = "Examples:\n  malote config set storage_dir /Volumes/USB/mail\n  malote config set storage_dir ~/malote\n\nJSON: {storage_dir, account}"
+    )]
+    Set {
+        /// Which setting
+        #[arg(value_enum)]
+        name: Setting,
+        /// Its new value
+        value: PathBuf,
+    },
+}
+
 #[derive(Subcommand)]
 pub enum VaultCommand {
     /// Open the saved mail with its password, and keep the key in the Keychain
@@ -322,6 +362,18 @@ pub enum VaultCommand {
         /// To turn it off without a touch: read the vault password from standard input
         #[arg(long)]
         password_stdin: bool,
+    },
+    /// Move the saved mail to another folder or drive, and use it from now on
+    #[command(
+        long_about = "Move the saved mail to another folder or drive, and use it from now on.\n\n\
+            The mail is copied and checked first. The old folder stays until you delete it yourself.\n\
+            Every command then uses the new folder, also the daily sync. While the drive is not\n\
+            connected they fail with exit code 4 and change nothing.",
+        after_help = "Examples:\n  malote vault move /Volumes/USB/malote\n\nJSON: {vault, copied, old_folder}"
+    )]
+    Move {
+        /// Destination: a new or empty folder, or an earlier copy. Its parent must exist
+        folder: PathBuf,
     },
     /// Choose a new vault password
     #[command(
