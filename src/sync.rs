@@ -66,11 +66,11 @@ pub fn run(vault: &Vault, account: &str, password: &str, o: &Options) -> Result<
                 tx.query_row("SELECT max(path) FROM messages WHERE id = ?", [m.id], |r| r.get(0))?;
             if let Some(path) = known {
                 store::update_meta(&tx, &m)?;
-                store::write_sidecar(&vault.dir.join(path), &m)?;
-            } else if let Some(path) = files.get(&m.id) {
-                // Already on disk, for example from an earlier index.
-                store::insert(&tx, m.id, Some(&m), &vault.relative(path), &std::fs::read(path)?, path)?;
-                store::write_sidecar(path, &m)?;
+                vault.write_meta(&vault.dir.join(path), &m)?;
+            } else if let Some((path, raw)) = files.get(&m.id).and_then(|p| Some((p, vault.read_message(p).ok()?))) {
+                // Already on disk, for example from an earlier index. A damaged file is downloaded again.
+                store::insert(&tx, m.id, Some(&m), &vault.relative(path), &raw, path)?;
+                vault.write_meta(path, &m)?;
             } else {
                 let path = vault.file_for(m.id, m.date, &tx)?;
                 wanted.insert(m.uid, (m, path));
@@ -116,14 +116,18 @@ fn download(vault: &Vault, db: &rusqlite::Connection, imap: &mut Client,
         let bodies = imap.fetch_bodies(&chunk)?;
         let mut got = 0;
         let tx = db.unchecked_transaction()?;
-        for (uid, raw) in bodies {
-            let Some((meta, path)) = wanted.remove(&uid) else { continue };
-            store::write_atomic(&path, &raw, true)?;
-            store::write_sidecar(&path, &meta)?;
-            store::insert(&tx, meta.id, Some(&meta), &vault.relative(&path), &raw, &path)?;
+        // The text index is much faster when ids only go up.
+        let mut arrived: Vec<_> =
+            bodies.into_iter().filter_map(|(uid, raw)| Some((wanted.remove(&uid)?, raw))).collect();
+        arrived.sort_unstable_by_key(|((meta, _), _)| meta.id);
+        for ((meta, path), raw) in &arrived {
+            vault.write_message(path, raw)?;
+            vault.write_meta(path, meta)?;
+            store::insert(&tx, meta.id, Some(meta), &vault.relative(path), raw, path)?;
             got += 1;
             t.bytes += raw.len() as i64;
         }
+        store::sync_folders(arrived.iter().map(|((_, path), _)| path))?;
         tx.commit()?;
         t.saved += got;
         t.failed += chunk.len() - got;

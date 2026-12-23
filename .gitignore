@@ -1,3 +1,4 @@
 /target
 *.mbox
+*.eml
 vault.db*

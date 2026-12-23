@@ -156,7 +156,8 @@ pub fn show(v: &Vault, id: i64, max_chars: Option<usize>, save_to: Option<&Path>
     text += &format!("\n{body}{}\n", if cut { "\n[cut]" } else { "" });
 
     if let Some(dir) = save_to {
-        let saved = save_attachments(&v.dir.join(r.get::<_, String>(8)?), dir)?;
+        let raw = v.read_message(&v.dir.join(r.get::<_, String>(8)?))?;
+        let saved = save_attachments(&raw, dir)?;
         for f in &saved {
             eprintln!("Saved {f}");
         }
@@ -168,11 +169,10 @@ pub fn show(v: &Vault, id: i64, max_chars: Option<usize>, save_to: Option<&Path>
 }
 
 /// File names come from the sender, so they are reduced to a plain name inside `dir`.
-fn save_attachments(eml: &Path, dir: &Path) -> Result<Vec<String>> {
-    let raw = fs::read(eml).map_err(|e| failed(format!("cannot read {}: {e}", eml.display())))?;
-    fs::create_dir_all(dir)?;
+fn save_attachments(raw: &[u8], dir: &Path) -> Result<Vec<String>> {
+    store::make_dir(dir)?;
     let mut saved = vec![];
-    for a in parse::parse(&raw).attachments {
+    for a in parse::parse(raw).attachments {
         let safe: String = a.filename.chars().map(|c| if "/\\:*?\"<>|".contains(c) { '_' } else { c }).collect();
         let skip = safe.chars().count().saturating_sub(120); // keep the end, with the extension
         let safe: String = safe.chars().skip(skip).collect();
@@ -182,7 +182,7 @@ fn save_attachments(eml: &Path, dir: &Path) -> Result<Vec<String>> {
         for n in 0.. {
             let name = if n == 0 { safe.to_string() } else { format!("{stem}-{n}{ext}") };
             let path = dir.join(name);
-            match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            match store::private(fs::OpenOptions::new().write(true).create_new(true)).open(&path) {
                 Ok(mut f) => {
                     f.write_all(&a.content)?;
                     saved.push(path.to_string_lossy().into_owned());
@@ -323,21 +323,42 @@ pub fn fields() -> Output {
     Output { text, json: json!({ "fields": all }) }
 }
 
-pub fn export(v: &Vault, file: &Path, q: &str, last: Option<i64>) -> Result<Output> {
+/// Exported mail is not encrypted: it is for other programs. Messages that cannot be opened are left
+/// out and reported at the end, so one damaged file does not block the rest.
+pub fn export(v: &Vault, file: &Path, q: &str, last: Option<i64>, eml: bool) -> Result<(Output, Option<Error>)> {
     let (_, condition, args) = filter(q, last)?;
     let db = v.read()?;
     let sql = format!(
         "SELECT m.path, strftime('%w', m.date, 'unixepoch'), strftime('%m', m.date, 'unixepoch'), \
-         strftime('%d %H:%M:%S %Y', m.date, 'unixepoch') FROM messages m WHERE {condition} ORDER BY m.date, m.id");
+         strftime('%d %H:%M:%S %Y', m.date, 'unixepoch'), m.id FROM messages m WHERE {condition} ORDER BY m.date, m.id");
     let mut s = db.prepare(&sql)?;
     let mut rows = s.query(params_from_iter(args))?;
-    let f = fs::OpenOptions::new().write(true).create_new(true).open(file)
-        .map_err(|e| failed(format!("cannot create {}: {e}", file.display())))?;
-    let mut out = BufWriter::new(f);
-    let mut count = 0;
+    let cannot = |e| failed(format!("cannot create {}: {e}", file.display()));
+    let new = |p: &Path| store::private(fs::OpenOptions::new().write(true).create_new(true)).open(p);
+    let mut mbox = if eml {
+        if file.exists() {
+            return Err(failed(format!("cannot create {}: it already exists", file.display())));
+        }
+        store::make_dir(file)?;
+        None
+    } else {
+        Some(BufWriter::new(new(file).map_err(cannot)?))
+    };
+    let (mut count, mut skipped) = (0, 0);
     while let Some(r) = rows.next()? {
-        let path = v.dir.join(r.get::<_, String>(0)?);
-        let raw = fs::read(&path).map_err(|e| failed(format!("cannot read {}: {e}", path.display())))?;
+        let raw = match v.read_message(&v.dir.join(r.get::<_, String>(0)?)) {
+            Ok(raw) => raw,
+            Err(e) => {
+                eprintln!("Left out: {e}");
+                skipped += 1;
+                continue;
+            }
+        };
+        count += 1;
+        let Some(out) = &mut mbox else {
+            new(&file.join(format!("{}.eml", r.get::<_, i64>(4)?))).map_err(cannot)?.write_all(&raw)?;
+            continue;
+        };
         let pick = |names: &str, i: usize| names.get(i * 3..i * 3 + 3).unwrap_or("Jan").to_string();
         let day = pick("SunMonTueWedThuFriSat", r.get::<_, String>(1)?.parse().unwrap_or(0));
         let month: usize = r.get::<_, String>(2)?.parse().unwrap_or(1);
@@ -354,11 +375,27 @@ pub fn export(v: &Vault, file: &Path, q: &str, last: Option<i64>) -> Result<Outp
             out.write_all(b"\n")?;
         }
         out.write_all(b"\n")?;
-        count += 1;
     }
-    out.flush()?;
-    out.get_ref().sync_all()?;
-    Ok(Output { text: format!("Exported {count} messages to {}\n", file.display()), json: json!({ "file": file, "count": count }) })
+    if let Some(mut out) = mbox {
+        out.flush()?;
+        out.get_ref().sync_all()?;
+    }
+    let text = format!("Exported {count} messages to {}, not encrypted.\n", file.display());
+    let after = (skipped > 0).then(|| failed(format!("{skipped} messages could not be opened and were left out")));
+    Ok((Output { text, json: json!({ "file": file, "count": count, "skipped": skipped }) }, after))
+}
+
+pub fn reindex(v: &Vault) -> Result<(Output, Option<Error>)> {
+    v.check_key()?;
+    let _lock = v.lock()?;
+    let (count, damaged) = v.reindex(|n, all| eprintln!("  {n} of {all}"))?;
+    for f in &damaged {
+        eprintln!("Damaged: {}", f.display());
+    }
+    let after = (!damaged.is_empty()).then(|| {
+        failed(format!("{} files are damaged and were left out. If Gmail still has them, 'malote sync' downloads them again.", damaged.len()))
+    });
+    Ok((Output { text: format!("Indexed {count} messages.\n"), json: json!({ "count": count, "damaged": damaged }) }, after))
 }
 
 pub fn backup(v: &Vault, dest: &Path) -> Result<Output> {
@@ -378,27 +415,29 @@ pub fn backup(v: &Vault, dest: &Path) -> Result<Output> {
         return Err(usage("choose a folder outside the vault"));
     }
     let other = Vault::new(real.clone());
-    if let Some(a) = v.account() {
-        other.set_account(&a)?; // refuses to mix two accounts
-    }
-    let mut copied = 0;
+    v.copy_info_to(&other)?; // refuses to mix two vaults
+    let mut written = vec![];
     for from in v.files()?.into_values() {
         let to = real.join(v.relative(&from));
         // Messages never change, so the size is enough. Label files are compared in full.
         let size = |p: &Path| fs::metadata(p).map(|m| m.len()).ok();
         if size(&to) != size(&from) {
             store::write_atomic(&to, &fs::read(&from)?, true)?;
-            copied += 1;
+            written.push(to.clone());
         }
-        let (from, to) = (from.with_extension("json"), to.with_extension("json"));
+        let (from, to) = (from.with_extension("meta"), to.with_extension("meta"));
         if let Ok(labels) = fs::read(&from) {
             if fs::read(&to).ok().as_ref() != Some(&labels) {
                 store::write_atomic(&to, &labels, false)?;
             }
         }
     }
+    store::sync_folders(&written)?;
+    let copied = written.len();
     let tmp: PathBuf = real.join("vault.db.new");
     let _ = fs::remove_file(&tmp);
+    // SQLite fills an empty file, so this decides who can read it. The copy is encrypted as well.
+    store::private(fs::OpenOptions::new().write(true).create_new(true)).open(&tmp)?;
     let target = tmp.to_str().ok_or_else(|| usage("the folder name must be valid UTF-8"))?;
     db.execute("VACUUM INTO ?", [target])?;
     fs::rename(&tmp, real.join("vault.db"))?;
@@ -429,7 +468,8 @@ pub fn help(path: &[String]) -> Result<Output> {
         "safety": UNTRUSTED,
         "exit_codes": codes,
         "environment": { "MALOTE_DIR": "Folder that holds the mail",
-                         (crate::auth::ENV_PASSWORD): "App password to use instead of the Keychain" },
+                         (crate::auth::ENV_PASSWORD): "App password to use instead of the Keychain",
+                         (crate::auth::ENV_VAULT_PASSWORD): "Vault password to use instead of the Keychain" },
         "global_flags": flags, "commands": commands,
     });
     let text = c.clone().render_long_help().to_string();

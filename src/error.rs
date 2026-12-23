@@ -8,7 +8,7 @@ pub enum Kind {
     Failed = 1,
     /// Bad arguments or a query that cannot be understood.
     Usage = 2,
-    /// Not logged in, or Gmail refused the password.
+    /// Not logged in, Gmail refused the password, or the vault is locked.
     Auth = 3,
     /// The message or vault does not exist.
     NotFound = 4,
@@ -21,7 +21,7 @@ pub const EXIT_CODES: &[(i32, &str, &str)] = &[
     (0, "ok", "Success. A search with no matches is also a success."),
     (1, "failed", "Network, disk or database problem."),
     (2, "usage", "Bad arguments, or a query that could not be understood."),
-    (3, "auth", "Not logged in, or Gmail refused the password."),
+    (3, "auth", "Not logged in, Gmail refused the password, or the vault is locked. The message says what to run."),
     (4, "not_found", "The message or vault does not exist."),
     (5, "incomplete", "Sync stopped early. Nothing is lost; run it again to continue."),
 ];

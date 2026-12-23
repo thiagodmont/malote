@@ -1,15 +1,20 @@
 //! What is on disk.
 //!
-//!   vault.json               which account this vault belongs to
-//!   mail/YYYY/MM/<id>.eml    the original message, byte for byte
-//!   mail/YYYY/MM/<id>.json   its Gmail labels, conversation and date
+//!   vault.json               the account, and the vault key locked with the password
+//!   mail/YYYY/MM/<id>.mail   the original message, byte for byte
+//!   mail/YYYY/MM/<id>.meta   its Gmail labels, conversation and date, as JSON
 //!   vault.db                 SQLite index, which can always be rebuilt from the files
+//!
+//! Everything except vault.json is encrypted; see crypt.rs.
 
+use crate::auth::{self, keychain};
+use crate::crypt::{self, Key};
 use crate::error::{failed, Error, Kind, Result};
 use crate::imap::Meta;
 use crate::parse;
 use rusqlite::{functions::FunctionFlags, params, Connection, OpenFlags};
 use serde_json::{json, Value};
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
@@ -44,17 +49,36 @@ CREATE VIEW emails AS SELECT m.id, m.thread_id,
   m.path, m.body_text FROM messages m;
 ";
 
+/// The layout of vault.json and of the encrypted files.
+const FORMAT: u64 = 1;
+
 pub struct Vault {
     pub dir: PathBuf,
+    key: OnceCell<Key>,
 }
 
-fn private(o: &mut fs::OpenOptions) -> &mut fs::OpenOptions {
+/// The content of vault.json.
+struct Info {
+    account: String,
+    id: String,
+    password: Value,
+}
+
+/// Where the key of a vault comes from on this computer.
+pub enum KeyPlace {
+    Env,
+    Keychain,
+    Locked,
+}
+
+/// Only the user can read files that hold mail.
+pub fn private(o: &mut fs::OpenOptions) -> &mut fs::OpenOptions {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(o, 0o600);
     o
 }
 
-fn make_dir(p: &Path) -> Result<()> {
+pub fn make_dir(p: &Path) -> Result<()> {
     let mut b = fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
@@ -76,7 +100,23 @@ pub fn write_atomic(path: &Path, data: &[u8], durable: bool) -> Result<()> {
     Ok(())
 }
 
-fn configure(db: &Connection) -> Result<()> {
+/// A new file survives a power cut only once its folder is on disk too. This is slow, so it is done
+/// once for each folder after writing many files.
+pub fn sync_folders<'a>(files: impl IntoIterator<Item = &'a PathBuf>) -> Result<()> {
+    let folders: std::collections::BTreeSet<_> = files.into_iter().filter_map(|f| f.parent()).collect();
+    for _folder in folders {
+        #[cfg(unix)]
+        fs::File::open(_folder)?.sync_all()?;
+    }
+    Ok(())
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+fn configure(db: &Connection, key: &Key) -> Result<()> {
+    db.key(None::<&str>, key.index(), false)?; // must come before anything else
     db.busy_timeout(Duration::from_secs(30))?;
     let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
     db.create_scalar_function("fold_match", 2, flags, |c| {
@@ -87,37 +127,168 @@ fn configure(db: &Connection) -> Result<()> {
 }
 
 fn check_version(db: &Connection) -> Result<()> {
-    match db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? {
-        VERSION => Ok(()),
-        v if v > VERSION => Err(failed("this vault was made by a newer malote. Please update malote.")),
+    match db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)) {
+        Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::NotADatabase) => {
+            Err(failed("the index is damaged. Run 'malote reindex' to rebuild it from the saved mail."))
+        }
+        Err(e) => Err(e.into()),
+        Ok(VERSION) => Ok(()),
+        Ok(v) if v > VERSION => Err(failed("this vault was made by a newer malote. Please update malote.")),
         _ => Err(failed("this vault's index is from an older malote. Run 'malote reindex'.")),
     }
 }
 
+fn open_key(info: &Info, password: &str) -> Result<Key> {
+    let key = Key::unlock(&info.password, password)?;
+    if key.id() == info.id { Ok(key) } else { Err(failed("vault.json is damaged. Restore it from a backup.")) }
+}
+
 impl Vault {
     pub fn new(dir: PathBuf) -> Vault {
-        Vault { dir }
+        Vault { dir, key: OnceCell::new() }
     }
     fn db_path(&self) -> PathBuf {
         self.dir.join("vault.db")
     }
 
-    pub fn account(&self) -> Option<String> {
-        let v: Value = serde_json::from_slice(&fs::read(self.dir.join("vault.json")).ok()?).ok()?;
-        v["account"].as_str().map(str::to_string)
+    fn info_path(&self) -> PathBuf {
+        self.dir.join("vault.json")
     }
 
-    pub fn set_account(&self, account: &str) -> Result<()> {
-        match self.account() {
-            Some(a) if a.eq_ignore_ascii_case(account) => Ok(()),
-            Some(a) => Err(Error::new(
+    /// `None` if there is no vault here yet. A damaged vault.json is an error, never "no vault":
+    /// writing a new one over it would lose the key and with it all the mail.
+    fn info(&self) -> Result<Option<Info>> {
+        let path = self.info_path();
+        let text = match fs::read(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(failed(format!("cannot read {}: {e}", path.display()))),
+        };
+        let v: Value = serde_json::from_slice(&text).unwrap_or_default();
+        if v["format"].as_u64().is_some_and(|f| f > FORMAT) {
+            return Err(failed("this vault was made by a newer malote. Please update malote."));
+        }
+        let text = |k: &str| v[k].as_str().map(str::to_string);
+        match (text("account"), text("id"), v["password"].is_object()) {
+            (Some(account), Some(id), true) => Ok(Some(Info { account, id, password: v["password"].clone() })),
+            _ => Err(failed(format!("{} is damaged. Restore it from a backup: it holds the key to your mail.", path.display()))),
+        }
+    }
+
+    fn need_info(&self) -> Result<Info> {
+        self.info()?.ok_or_else(|| {
+            let m = format!("there is no vault in {} yet. Run 'malote auth login'.", self.dir.display());
+            Error::new(Kind::NotFound, m)
+        })
+    }
+
+    fn write_info(&self, i: &Info) -> Result<()> {
+        let v = json!({ "format": FORMAT, "account": i.account, "id": i.id, "password": i.password });
+        let path = self.info_path();
+        write_atomic(&path, format!("{v:#}\n").as_bytes(), true)?;
+        sync_folders([&path])
+    }
+
+    pub fn account(&self) -> Result<Option<String>> {
+        Ok(self.info()?.map(|i| i.account))
+    }
+
+    /// Check that `account` can use this folder: it is free, or already holds mail for it.
+    pub fn check_account(&self, account: &str) -> Result<()> {
+        match self.info()? {
+            Some(i) if i.account.eq_ignore_ascii_case(account) => Ok(()),
+            Some(i) => Err(Error::new(
                 Kind::Usage,
-                format!("{} already holds mail for {a}. Use --vault for a second account.", self.dir.display()),
+                format!("{} already holds mail for {}. Use --vault for a second account.", self.dir.display(), i.account),
             )),
-            None => {
-                let text = format!("{:#}\n", json!({ "account": account }));
-                write_atomic(&self.dir.join("vault.json"), text.as_bytes(), true)
-            }
+            None if self.files()?.is_empty() => Ok(()),
+            None => Err(failed(format!(
+                "{} holds saved mail, but its vault.json is missing. Restore that file from a backup: \
+                 the mail cannot be opened without it.", self.dir.display()))),
+        }
+    }
+
+    /// Start a new vault with a new key, locked with this password.
+    pub fn create(&self, account: &str, password: &str) -> Result<()> {
+        self.check_account(account)?;
+        crypt::check_new_password(password)?;
+        let key = Key::generate()?;
+        let info = Info { account: account.to_string(), id: key.id(), password: key.lock(password)? };
+        self.write_info(&info)?;
+        let _ = self.key.set(key);
+        Ok(())
+    }
+
+    /// Lock the same key with another password. The mail itself does not change.
+    pub fn set_password(&self, password: &str) -> Result<()> {
+        crypt::check_new_password(password)?;
+        let info = self.need_info()?;
+        self.write_info(&Info { password: self.key()?.lock(password)?, ..info })
+    }
+
+    /// Open the vault with its password.
+    pub fn unlock(&self, password: &str) -> Result<()> {
+        let info = self.need_info()?;
+        let _ = self.key.set(open_key(&info, password)?);
+        Ok(())
+    }
+
+    /// Fails if the vault is locked.
+    pub fn check_key(&self) -> Result<()> {
+        self.key().map(|_| ())
+    }
+
+    /// Keep the key on this computer, so that commands do not need the password.
+    pub fn remember_key(&self) -> Result<()> {
+        let key = self.key()?;
+        keychain::save(keychain::VAULT, &key.id(), &key.to_hex())
+    }
+
+    pub fn forget_key(&self) -> Result<bool> {
+        keychain::delete(keychain::VAULT, &self.need_info()?.id)
+    }
+
+    pub fn key_place(&self) -> Result<KeyPlace> {
+        Ok(if auth::vault_password_from_env().is_some() {
+            KeyPlace::Env
+        } else if keychain::load(keychain::VAULT, &self.need_info()?.id)?.is_some() {
+            KeyPlace::Keychain
+        } else {
+            KeyPlace::Locked
+        })
+    }
+
+    fn key(&self) -> Result<&Key> {
+        if self.key.get().is_none() {
+            let info = self.need_info()?;
+            let key = if let Some(p) = auth::vault_password_from_env() {
+                open_key(&info, &p)?
+            } else {
+                let saved = keychain::load(keychain::VAULT, &info.id)?;
+                saved.and_then(|s| Key::from_hex(&s)).filter(|k| k.id() == info.id).ok_or_else(|| {
+                    let how = if keychain::available() {
+                        "Run 'malote vault unlock' and type its password.".to_string()
+                    } else {
+                        format!("Set {} to its password.", auth::ENV_VAULT_PASSWORD)
+                    };
+                    Error::new(Kind::Auth, format!("the vault in {} is locked. {how}", self.dir.display()))
+                })?
+            };
+            let _ = self.key.set(key);
+        }
+        Ok(self.key.get().expect("set above"))
+    }
+
+    /// Make `dest` a copy of this vault, or refuse if it holds something else.
+    pub fn copy_info_to(&self, dest: &Vault) -> Result<()> {
+        let info = self.need_info()?;
+        match dest.info()? {
+            Some(other) if other.id != info.id => Err(Error::new(
+                Kind::Usage,
+                format!("{} holds a different vault, of {}. Choose another folder.", dest.dir.display(), other.account),
+            )),
+            // The same vault: copy the file again, because the password may have changed.
+            _ => dest.write_info(&info),
         }
     }
 
@@ -129,13 +300,13 @@ impl Vault {
             return Err(Error::new(Kind::NotFound, m));
         }
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        configure(&db)?;
+        configure(&db, self.key()?)?;
         check_version(&db)?;
         Ok(db)
     }
 
     pub fn write(&self) -> Result<Connection> {
-        make_dir(&self.dir)?;
+        self.key()?;
         self.create_or_open(&self.db_path())
     }
 
@@ -145,7 +316,7 @@ impl Vault {
             private(fs::OpenOptions::new().write(true).create(true).truncate(false)).open(path)?;
         }
         let db = Connection::open(path)?;
-        configure(&db)?;
+        configure(&db, self.key()?)?;
         if new {
             db.execute_batch(&format!("BEGIN; {SCHEMA} PRAGMA user_version = {VERSION}; COMMIT;"))?;
         }
@@ -165,7 +336,7 @@ impl Vault {
     pub fn file_for(&self, id: i64, date: i64, db: &Connection) -> Result<PathBuf> {
         let sql = "SELECT strftime('%Y/%m', ?, 'unixepoch')";
         let month: String = db.query_row(sql, [date], |r| r.get(0))?;
-        Ok(self.dir.join("mail").join(month).join(format!("{id}.eml")))
+        Ok(self.dir.join("mail").join(month).join(format!("{id}.mail")))
     }
 
     /// Every message file on disk, by Gmail id.
@@ -178,7 +349,7 @@ impl Vault {
                 let (e, p) = { let e = e?; let p = e.path(); (e, p) };
                 if e.file_type()?.is_dir() {
                     dirs.push(p);
-                } else if p.extension().is_some_and(|x| x == "eml") {
+                } else if p.extension().is_some_and(|x| x == "mail") {
                     if let Some(id) = p.file_stem().and_then(|s| s.to_str()?.parse().ok()) {
                         out.insert(id, p);
                     }
@@ -192,19 +363,69 @@ impl Vault {
         p.strip_prefix(&self.dir).unwrap_or(p).to_string_lossy().into_owned()
     }
 
+    /// The original message, byte for byte.
+    pub fn read_message(&self, path: &Path) -> Result<Vec<u8>> {
+        self.open_file(path)?.ok_or_else(|| {
+            failed(format!("{} is damaged or was changed. If Gmail still has the message, run 'malote \
+                reindex' and then 'malote sync' to download it again.", path.display()))
+        })
+    }
+
+    /// `None` if the content is not what malote wrote.
+    fn open_file(&self, path: &Path) -> Result<Option<Vec<u8>>> {
+        let file = fs::read(path).map_err(|e| failed(format!("cannot read {}: {e}", path.display())))?;
+        Ok(self.key()?.open(&file_name(path), &file))
+    }
+
+    pub fn write_message(&self, path: &Path, raw: &[u8]) -> Result<()> {
+        write_atomic(path, &self.key()?.seal(&file_name(path), raw)?, true)
+    }
+
+    /// The small file beside each message keeps what the message itself does not contain.
+    pub fn write_meta(&self, message: &Path, m: &Meta) -> Result<()> {
+        let v = json!({ "id": m.id.to_string(), "thread_id": m.thread_id.map(|t| t.to_string()),
+                        "date": m.date, "labels": m.labels });
+        let text = format!("{v}\n").into_bytes();
+        let path = message.with_extension("meta");
+        if path.exists() && self.open_file(&path)?.as_ref() == Some(&text) {
+            return Ok(());
+        }
+        write_atomic(&path, &self.key()?.seal(&file_name(&path), &text)?, false)
+    }
+
+    fn read_meta(&self, message: &Path) -> Option<Meta> {
+        let v: Value = serde_json::from_slice(&self.open_file(&message.with_extension("meta")).ok()??).ok()?;
+        let id = |k: &str| v[k].as_str()?.parse().ok();
+        Some(Meta {
+            id: id("id")?,
+            thread_id: id("thread_id"),
+            uid: 0,
+            size: 0,
+            date: v["date"].as_i64()?,
+            labels: v["labels"].as_array()?.iter().filter_map(|l| Some(l.as_str()?.to_string())).collect(),
+        })
+    }
+
     /// Rebuild the index from the files alone. The old index stays in place until it is done.
-    pub fn reindex(&self, progress: impl Fn(usize, usize)) -> Result<usize> {
+    /// Returns how many messages were indexed, and the files that could not be opened.
+    pub fn reindex(&self, progress: impl Fn(usize, usize)) -> Result<(usize, Vec<PathBuf>)> {
+        self.key()?;
         let tmp = self.dir.join("vault.db.new");
         let _ = fs::remove_file(&tmp);
         let db = self.create_or_open(&tmp)?;
-        let files = self.files()?;
+        let mut files: Vec<_> = self.files()?.into_iter().collect();
+        files.sort_unstable(); // the text index is much faster when ids only go up
+        let mut damaged = vec![];
         for (n, (id, path)) in files.iter().enumerate() {
             if n % 500 == 0 {
                 db.execute_batch(if n == 0 { "BEGIN" } else { "COMMIT; BEGIN" })?;
                 progress(n, files.len());
             }
-            let raw = fs::read(path)?;
-            let meta = read_sidecar(path);
+            let Some(raw) = self.open_file(path)? else {
+                damaged.push(path.clone());
+                continue;
+            };
+            let meta = self.read_meta(path);
             insert(&db, *id, meta.as_ref(), &self.relative(path), &raw, path)?;
         }
         if !files.is_empty() {
@@ -213,33 +434,8 @@ impl Vault {
         db.execute_batch("INSERT INTO search(search) VALUES('optimize')")?;
         db.close().map_err(|(_, e)| e)?;
         fs::rename(&tmp, self.db_path())?;
-        Ok(files.len())
+        Ok((files.len() - damaged.len(), damaged))
     }
-}
-
-/// The small JSON file beside each message keeps what the message itself does not contain.
-pub fn write_sidecar(eml: &Path, m: &Meta) -> Result<()> {
-    let v = json!({ "id": m.id.to_string(), "thread_id": m.thread_id.map(|t| t.to_string()),
-                    "date": m.date, "labels": m.labels });
-    let text = format!("{v}\n");
-    let path = eml.with_extension("json");
-    if fs::read(&path).is_ok_and(|old| old == text.as_bytes()) {
-        return Ok(());
-    }
-    write_atomic(&path, text.as_bytes(), false)
-}
-
-fn read_sidecar(eml: &Path) -> Option<Meta> {
-    let v: Value = serde_json::from_slice(&fs::read(eml.with_extension("json")).ok()?).ok()?;
-    let id = |k: &str| v[k].as_str()?.parse().ok();
-    Some(Meta {
-        id: id("id")?,
-        thread_id: id("thread_id"),
-        uid: 0,
-        size: 0,
-        date: v["date"].as_i64()?,
-        labels: v["labels"].as_array()?.iter().filter_map(|l| Some(l.as_str()?.to_string())).collect(),
-    })
 }
 
 fn set_labels(db: &Connection, id: i64, labels: &[String]) -> Result<()> {

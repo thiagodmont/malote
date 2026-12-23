@@ -126,10 +126,14 @@ fn quote(s: &str) -> Result<String> {
 impl Client {
     pub fn login(user: &str, password: &str) -> Result<Client> {
         let mut c = Client { io: BufReader::new(open_stream()?), tag: 0 };
-        c.read_response()?; // greeting
+        if let Some(Piece::Text(t)) = c.read_response()?.first() {
+            if t.starts_with(b"* BYE") {
+                return Err(hung_up(&t[5..]));
+            }
+        }
         let cmd = format!("LOGIN {} {}", quote(user)?, quote(password)?);
         c.command(&cmd, None).map_err(|e| {
-            if e.message.starts_with("Gmail said no") {
+            if refused_password(&e.message) {
                 Error::new(
                     Kind::Auth,
                     format!(
@@ -261,8 +265,9 @@ impl Client {
         }
         self.send(format!("{line}\r\n").as_bytes())?;
         let mut data = vec![];
+        let mut bye = None;
         loop {
-            let mut r = self.read_response()?;
+            let mut r = self.read_response().map_err(|e| bye.take().unwrap_or(e))?;
             let Some(Piece::Text(t)) = r.first_mut() else { continue };
             if t.starts_with(b"+") {
                 match literal {
@@ -276,6 +281,9 @@ impl Client {
                     word.to_ascii_uppercase().as_slice(),
                     b"NO" | b"BAD" | b"BYE" | b"FLAGS" | b"CAPABILITY" | b"PREAUTH"
                 );
+                if word.eq_ignore_ascii_case(b"BYE") {
+                    bye = Some(hung_up(&t[3..]));
+                }
                 // Status lines are free text. Only "OK [...]" is kept, for UIDVALIDITY.
                 if !status {
                     data.push(r);
@@ -322,6 +330,21 @@ impl Client {
             out.push(Piece::Literal(lit));
         }
     }
+}
+
+/// Gmail says why before it hangs up, for example when the daily limit is reached.
+fn hung_up(reason: &[u8]) -> Error {
+    let reason = crate::parse::one_line(&String::from_utf8_lossy(reason));
+    failed(format!("Gmail closed the connection: {reason}"))
+}
+
+/// Tells a wrong password from a problem that only needs waiting. Gmail's own words decide, because
+/// asking for a new app password when Gmail is just busy sends people the wrong way.
+fn refused_password(message: &str) -> bool {
+    let m = message.to_lowercase();
+    m.starts_with("gmail said no")
+        && ["authenticationfailed", "authorizationfailed", "credentials", "password", "web login required"]
+            .iter().any(|w| m.contains(w))
 }
 
 fn get<'a>(fields: &'a [(String, Value)], key: &str) -> Option<&'a Value> {

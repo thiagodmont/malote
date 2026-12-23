@@ -58,10 +58,12 @@ pub struct Day {
     plus: &'static str,
 }
 
-/// Lower-case and remove common Latin accents, so "joao" finds "João".
+/// Lower-case and remove common Latin accents, so "joao" finds "João". An accent can also be a
+/// character of its own after the letter, as in file names from a Mac.
 pub fn fold(s: &str) -> String {
     s.chars()
         .flat_map(char::to_lowercase)
+        .filter(|c| !matches!(c, '\u{300}'..='\u{36f}'))
         .map(|c| match c {
             'à'..='å' | 'ā' | 'ă' | 'ą' => 'a',
             'ç' | 'ć' | 'č' => 'c',
@@ -603,6 +605,7 @@ mod tests {
             _ => unreachable!(),
         };
         assert!(m("João Silva", "from:joao") && m("JOÃO", "from:João"));
+        assert!(m("Relato\u{301}rio.pdf", "filename:relatorio") && m("Relatório", "subject:relato\u{301}rio"));
         assert!(m("no-reply@x.com", "from:*reply*") && !m("no-reply@x.com", "from:reply*"));
         assert!(m("a*b", "from:\"a*b\"") && !m("axb", "from:\"a*b\"") && m("a*b", r"from:a\*b"));
         assert!(m("work", "label:Work") && !m("homework", "label:work") && m("x", "label:*"));

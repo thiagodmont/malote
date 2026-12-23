@@ -2,7 +2,7 @@
 name = "malote"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.89"
+rust-version = "1.98"
 description = "Back up Gmail to your own computer and search it offline. One binary, read-only access."
 license = "MIT"
 readme = "README.md"
@@ -11,14 +11,18 @@ categories = ["command-line-utilities", "email"]
 
 # Every dependency is listed with its job. Please keep this list short.
 [dependencies]
+# Turns the vault password into a key, slowly on purpose so that it is hard to guess
+argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
+# Encryption of the saved mail. It is the library that rustls already uses
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "alloc"] }
 # Command line parsing and --help
 clap = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
 # Reading email: MIME, character sets, HTML to text
-mail-parser = "0.11"
+mail-parser = "1.0.6"
 # Hidden password prompt
 rpassword = "7.5"
-# SQLite, compiled into the binary
-rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache", "functions", "limits"] }
+# SQLite with encryption (SQLCipher), compiled into the binary
+rusqlite = { version = "0.44", default-features = false, features = ["bundled-sqlcipher", "cache", "functions", "limits"] }
 # TLS encryption
 rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs", "tls12", "prefer-post-quantum"] }
 # JSON output
@@ -29,6 +33,16 @@ webpki-roots = "1"
 [target.'cfg(target_os = "macos")'.dependencies]
 # macOS Keychain
 security-framework = "3.7"
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+# macOS has the cryptography SQLCipher needs. Elsewhere OpenSSL is compiled into the binary
+rusqlite = { version = "0.44", default-features = false, features = ["bundled-sqlcipher-vendored-openssl"] }
+
+# Without this the password test takes many seconds.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
 
 [profile.release]
 lto = true

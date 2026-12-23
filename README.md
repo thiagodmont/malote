@@ -4,7 +4,8 @@ Back up Gmail to your own computer and search it offline.
 
 - **One file to install.** No Python, no Docker, no server, no Google Cloud project.
 - **It cannot change your mailbox.** There is no code to send, move, mark or delete mail.
-- **Your mail stays yours.** Plain `.eml` files that any mail app can open, plus an SQLite index.
+- **Encrypted on your disk.** Messages, labels and the search index, with a password you choose.
+- **Your mail stays yours.** `malote export` writes plain files that any mail app can open.
 - **Made for scripts and AI agents too.** JSON everywhere, stable exit codes, `malote help --json`.
 
 > Early version. Keep another copy of anything you cannot lose.
@@ -27,6 +28,9 @@ cargo install --path .
 malote auth login you@gmail.com
 malote sync
 ```
+
+The first login also asks you to choose a **vault password**. It encrypts the saved mail and opens your
+backups. Nobody can recover it, so keep it in a safe place, such as a password manager.
 
 `sync` downloads about 2 GB per run, newest mail first. Run it again each day until it says it is
 done, and daily after that.
@@ -56,9 +60,35 @@ explains the rest, and `--explain` shows how a query was understood.
 malote backup /Volumes/USB/mail
 ```
 
-The copy is complete by itself. Even without its index or a Google account,
-`malote --vault /Volumes/USB/mail reindex` rebuilds everything, labels included.
-To move mail to another app, use `malote export mail.mbox`.
+The copy is encrypted and complete by itself. On another computer, without a Google account:
+
+```
+malote --vault /Volumes/USB/mail vault unlock     # asks for the vault password
+malote --vault /Volumes/USB/mail search invoice
+```
+
+If its index is lost, `reindex` rebuilds everything from the files, labels included. Do keep
+`vault.json`: it holds the locked key, and the mail cannot be opened without it.
+
+To move mail to another app, use `malote export mail.mbox`, or `malote export ./mail --eml` for one file
+per message. Exported mail is not encrypted.
+
+## Encryption
+
+Each vault has one random key. It encrypts every message and its labels with AES-256-GCM, and the search
+index with [SQLCipher](https://www.zetetic.net/sqlcipher/). A file that was changed or swapped does not
+open. Your password locks that key (Argon2id), and the locked key is saved in `vault.json`.
+
+On a Mac, the Keychain keeps the key too, so commands do not ask for the password each time:
+
+```
+malote vault lock          # remove the key from the Keychain
+malote vault unlock        # put it back, with the password
+malote vault password      # choose a new password
+```
+
+If you forget the password while the vault is unlocked, `malote vault password` sets a new one. A backup
+keeps the old password until the next `malote backup` to it.
 
 ## What it does with your data
 
@@ -66,19 +96,22 @@ To move mail to another app, use `malote export mail.mbox`.
 |---|---|
 | **Network** | Connects only to `imap.gmail.com`, port 993, encrypted, and refuses untrusted certificates. No telemetry, no update checks. |
 | **Gmail commands** | `LOGIN`, `LIST`, `EXAMINE` (read-only open), `UID SEARCH`, `UID FETCH`, `LOGOUT`. All of them are in [`src/imap.rs`](src/imap.rs). |
-| **App password** | Kept in the macOS Keychain. Never in a file, a log or a command argument. |
-| **Files** | `~/malote`, readable only by you. Change it with `--vault` or `MALOTE_DIR`. |
+| **App password and vault key** | Kept in the macOS Keychain. Never in a plain file, a log or a command argument. |
+| **Files** | `~/malote`, encrypted and readable only by you. Change it with `--vault` or `MALOTE_DIR`. |
 
 What it does **not** protect against:
 
-- The mail on disk is not encrypted. Turn on FileVault, and encrypt the drive you back up to.
+- While the vault is unlocked, another program running as you can read the mail by running malote.
+  `malote vault lock` stops that until you unlock it again.
+- Some things stay visible in the vault: your address, message ids, the month of each message and sizes.
+- Exported mail and saved attachments are plain files.
 - An app password gives access to your whole mailbox. malote only reads, but another program running
   as you may be able to get it. You can revoke it at any time in your Google account.
 - Email can contain instructions written to trick an AI agent. malote labels message content as
   untrusted, but do not give the same agent the power to send, buy or delete things.
 
 Not included: Spam and Trash, putting mail back into Gmail, and accounts that need OAuth. On Linux it
-works with `MALOTE_APP_PASSWORD` instead of a keychain. Windows is untested.
+works with `MALOTE_APP_PASSWORD` and `MALOTE_VAULT_PASSWORD` instead of a keychain. Windows is not supported.
 
 ## Dependencies
 

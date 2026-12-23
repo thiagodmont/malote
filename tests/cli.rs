@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 const BASE: i64 = 1850000000000000000;
 const PASSWORD: &str = "abcdefghijklmnop";
+const VAULT_PASSWORD: &str = "correct horse battery";
 
 struct Mail {
     date: &'static str,
@@ -24,6 +25,7 @@ struct State {
     drop: HashSet<i64>,
     commands: Vec<String>,
     gmail_query: String,
+    login_reply: Option<&'static str>,
 }
 
 struct Run {
@@ -56,6 +58,10 @@ fn serve(sock: TcpStream, s: Arc<Mutex<State>>) -> std::io::Result<()> {
         let shift = st.uid_shift;
         let mut o: Vec<u8> = vec![];
         if cmd.starts_with("LOGIN ") {
+            if let Some(reply) = st.login_reply {
+                write!(w, "{}\r\n", reply.replace("TAG", tag))?;
+                return Ok(());
+            }
             if cmd != format!("LOGIN \"me@gmail.com\" \"{PASSWORD}\"") {
                 write!(w, "{tag} NO [AUTHENTICATIONFAILED] Invalid credentials (Failure)\r\n")?;
                 continue;
@@ -110,7 +116,7 @@ impl World {
     fn new(name: &str) -> World {
         let dir = std::env::temp_dir().join(format!("malote-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(dir.join("keychain")).unwrap();
         let mut mail = BTreeMap::new();
         let mut add = |uid, date, labels: &str, raw| mail.insert(uid, Mail { date, labels: labels.into(), raw });
         add(1, "05-Jan-2025 10:00:00 +0000", "\"\\\\Inbox\" Work", crlf(
@@ -134,20 +140,36 @@ impl World {
         World { dir, port, s }
     }
 
-    fn with(&self, password: &str, args: &[&str]) -> Run {
-        let o = Command::new(env!("CARGO_BIN_EXE_malote"))
-            .args(args)
+    fn command(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_malote"));
+        c.args(args)
             .env("MALOTE_DIR", self.dir.join("vault"))
-            .env("MALOTE_APP_PASSWORD", password)
             .env("MALOTE_TEST_SERVER", format!("127.0.0.1:{}", self.port))
-            .env("TZ", "America/New_York")
-            .stdin(std::process::Stdio::null())
-            .output().unwrap();
+            .env("MALOTE_TEST_KEYCHAIN", self.dir.join("keychain")) // never the real one
+            .env_remove("MALOTE_APP_PASSWORD")
+            .env_remove("MALOTE_VAULT_PASSWORD")
+            .env("TZ", "America/New_York");
+        c
+    }
+    fn finish(mut c: Command, input: &str) -> Run {
+        use std::process::Stdio;
+        let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let _ = child.stdin.take().unwrap().write_all(input.as_bytes()); // it may exit without reading
+        let o = child.wait_with_output().unwrap();
         Run {
             code: o.status.code().expect("crashed"),
             out: String::from_utf8(o.stdout).unwrap(),
             err: String::from_utf8(o.stderr).unwrap(),
         }
+    }
+    fn with(&self, password: &str, args: &[&str]) -> Run {
+        let mut c = self.command(args);
+        c.env("MALOTE_APP_PASSWORD", password).env("MALOTE_VAULT_PASSWORD", VAULT_PASSWORD);
+        World::finish(c, "")
+    }
+    /// Without passwords in the environment, as on a Mac where the Keychain holds them.
+    fn keychain(&self, args: &[&str], input: &str) -> Run {
+        World::finish(self.command(args), input)
     }
     fn run(&self, args: &[&str]) -> Run {
         self.with(PASSWORD, args)
@@ -185,6 +207,24 @@ fn id(n: i64) -> String {
     (BASE + n).to_string()
 }
 
+fn assert_private(f: &Path) {
+    #[cfg(unix)]
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&f.metadata().unwrap().permissions()) & 0o777, 0o600, "{}", f.display());
+}
+
+fn all_files(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir).unwrap().flatten().flat_map(|e| {
+        let p = e.path();
+        if p.is_dir() { all_files(&p) } else { vec![p] }
+    }).collect()
+}
+
+fn flip_last_byte(f: &Path) {
+    let mut b = std::fs::read(f).unwrap();
+    *b.last_mut().unwrap() ^= 1;
+    std::fs::write(f, b).unwrap();
+}
+
 fn find(dir: &Path, name: &str) -> Option<PathBuf> {
     std::fs::read_dir(dir).ok()?.flatten().find_map(|e| {
         let p = e.path();
@@ -208,7 +248,8 @@ fn login() {
     assert_eq!(w.ok(&["auth", "status", "--check", "--json"]).json()["account"], "me@gmail.com");
     assert_eq!(w.run(&["auth", "login", "other@gmail.com"]).code, 2);
     for f in std::fs::read_dir(w.vault()).unwrap().flatten() {
-        assert!(!String::from_utf8_lossy(&std::fs::read(f.path()).unwrap()).contains(PASSWORD));
+        let text = String::from_utf8_lossy(&std::fs::read(f.path()).unwrap()).into_owned();
+        assert!(!text.contains(PASSWORD) && !text.contains(VAULT_PASSWORD));
     }
 }
 
@@ -228,11 +269,14 @@ fn sync() {
     w.s.lock().unwrap().drop.clear();
     assert_eq!(w.ok(&["sync", "--json"]).json()["saved"], 1);
 
+    let out = w.dir.join("plain");
+    assert_eq!(w.ok(&["export", out.to_str().unwrap(), "--eml", "--json"]).json()["count"], 4);
+    assert_eq!(w.run(&["export", out.to_str().unwrap(), "--eml"]).code, 1, "never overwrites");
     for (uid, m) in &w.s.lock().unwrap().mail {
-        let f = find(&w.vault(), &format!("{}.eml", id(*uid))).unwrap();
+        let f = find(&out, &format!("{}.eml", id(*uid))).unwrap();
         assert_eq!(std::fs::read(&f).unwrap(), m.raw, "saved mail must be byte for byte the same");
-        #[cfg(unix)]
-        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&f.metadata().unwrap().permissions()) & 0o777, 0o600);
+        assert_private(&f);
+        assert_private(&find(&w.vault(), &format!("{}.mail", id(*uid))).unwrap());
     }
     let n = w.downloads();
     w.ok(&["sync"]);
@@ -249,6 +293,167 @@ fn sync() {
     w.s.lock().unwrap().uid_shift = 100;
     assert_eq!(w.ok(&["sync", "--json"]).json()["saved"], 0);
     assert_eq!(w.ids(&[]), [4, 3, 2, 1]);
+}
+
+/// Asking for a new app password when Gmail is only busy sends people the wrong way.
+#[test]
+fn only_a_refused_password_is_a_password_problem() {
+    let w = World::new("refused");
+    for (reply, code, says) in [
+        ("TAG NO [AUTHENTICATIONFAILED] Invalid credentials (Failure)", 3, "apppasswords"),
+        ("TAG NO [ALERT] Application-specific password required", 3, "apppasswords"),
+        ("TAG NO [UNAVAILABLE] Temporary System Error", 1, "Temporary System Error"),
+        ("TAG NO [ALERT] Too many simultaneous connections. (Failure)", 1, "Too many"),
+        ("* BYE Account exceeded command or bandwidth limits", 1, "bandwidth limits"),
+    ] {
+        w.s.lock().unwrap().login_reply = Some(reply);
+        let r = w.run(&["auth", "login", "me@gmail.com"]);
+        assert!(r.code == code && r.err.contains(says), "{reply}: {} {}", r.code, r.err);
+        assert_eq!(r.err.contains("apppasswords"), code == 3, "{}", r.err);
+    }
+}
+
+/// This once stopped every later sync: the message was saved, then crashed the program each time.
+#[test]
+fn a_hostile_message_does_not_stop_sync() {
+    let w = World::new("hostile");
+    w.s.lock().unwrap().mail.get_mut(&4).unwrap().raw =
+        format!("Subject: bomb\r\n{}x", "Content-Type: message/rfc822\r\n\r\n".repeat(200_000)).into_bytes();
+    w.ok(&["auth", "login", "me@gmail.com"]);
+    assert_eq!(w.ok(&["sync", "--json"]).json()["saved"], 4);
+    assert_eq!(w.ok(&["reindex", "--json"]).json()["count"], 4);
+    assert_eq!(w.ids(&["subject:bomb"]), [4]);
+}
+
+#[test]
+fn nothing_readable_is_left_on_disk() {
+    let w = World::ready("sealed");
+    let copy = w.dir.join("usb");
+    std::fs::create_dir(&copy).unwrap(); // made by someone else, so readable by others
+    w.ok(&["backup", copy.to_str().unwrap()]);
+    let mut seen = 0;
+    for f in all_files(&w.vault()).into_iter().chain(all_files(&copy)) {
+        let bytes = std::fs::read(&f).unwrap().to_ascii_lowercase();
+        for secret in ["invoice", "amazon", "dollars", "evil.pdf", "ueri", "inbox", "work", "mundo", "joao", "noreply", "sqlite", PASSWORD, "correct horse"] {
+            assert!(!bytes.windows(secret.len()).any(|b| b == secret.as_bytes()), "{secret} is readable in {}", f.display());
+        }
+        assert_private(&f);
+        seen += 1;
+    }
+    assert!(seen >= 20, "only {seen} files");
+    let out = w.dir.join("private.mbox");
+    w.ok(&["export", out.to_str().unwrap()]);
+    assert_private(&out);
+}
+
+#[test]
+fn the_vault_opens_only_with_its_password() {
+    let w = World::new("password");
+    let login = ["auth", "login", "me@gmail.com", "--password-stdin"];
+    let r = w.keychain(&login, &format!("{PASSWORD}\nshort\n"));
+    assert!(r.code == 2 && r.err.contains("10 characters") && !w.vault().join("vault.json").exists());
+    assert_eq!(w.keychain(&login, &format!("{PASSWORD}\n{VAULT_PASSWORD}\n")).code, 0);
+    assert_eq!(w.keychain(&["sync"], "").code, 0);
+    let copy = w.dir.join("usb");
+    let c = copy.to_str().unwrap();
+    assert_eq!(w.keychain(&["backup", c], "").code, 0);
+
+    let r = w.keychain(&["vault", "lock"], "");
+    assert!(r.code == 0 && w.keychain(&["auth", "status", "--json"], "").json()["vault_key_in"] == "locked");
+    for args in [vec!["search", "invoice"], vec!["sync"], vec!["reindex"], vec!["backup", c], vec!["query", "SELECT 1"]] {
+        let r = w.keychain(&args, "");
+        assert!(r.code == 3 && r.err.contains("vault unlock") && r.out.is_empty(), "{args:?} {} {}", r.code, r.err);
+    }
+    let unlock = ["vault", "unlock", "--password-stdin"];
+    let r = w.keychain(&unlock, "correct horse batterY\n");
+    assert!(r.code == 3 && r.err.contains("not the password"));
+    assert_eq!(w.keychain(&["search", "invoice"], "").code, 3);
+    assert_eq!(w.keychain(&unlock, &format!("{VAULT_PASSWORD}\n")).code, 0);
+    assert_eq!(w.keychain(&["search", "invoice"], "").code, 0);
+
+    // A new password. The mail files do not change, and a backup follows at its next run.
+    let mail = find(&w.vault(), &format!("{}.mail", id(1))).unwrap();
+    let before = std::fs::read(&mail).unwrap();
+    assert_eq!(w.keychain(&["vault", "password", "--password-stdin"], "a much newer one\n").code, 0);
+    assert_eq!(std::fs::read(&mail).unwrap(), before);
+    assert_eq!(w.keychain(&["search", "invoice"], "").code, 0);
+    assert_eq!(w.keychain(&unlock, &format!("{VAULT_PASSWORD}\n")).code, 3);
+
+    // The backup on another computer: an empty Keychain and no Google.
+    let other = |args: &[&str], input: &str| {
+        let mut cmd = w.command(&[&["--vault", c], args].concat());
+        let k = w.dir.join("other-keychain");
+        std::fs::create_dir_all(&k).unwrap();
+        World::finish({ cmd.env("MALOTE_TEST_KEYCHAIN", k); cmd }, input)
+    };
+    assert_eq!(other(&["search", "invoice"], "").code, 3);
+    assert_eq!(other(&unlock, "a much newer one\n").code, 3, "this copy still has the old password");
+    assert_eq!(w.keychain(&["backup", c], "").code, 0);
+    assert_eq!(other(&unlock, &format!("{VAULT_PASSWORD}\n")).code, 3);
+    assert_eq!(other(&unlock, "a much newer one\n").code, 0);
+    assert!(other(&["search", "invoice"], "").out.contains("Your invoice"));
+}
+
+#[test]
+fn damaged_files_are_reported_and_downloaded_again() {
+    let w = World::ready("damaged");
+    let mail = |n| find(&w.vault(), &format!("{}.mail", id(n))).unwrap();
+    flip_last_byte(&mail(1));
+    std::fs::copy(mail(3), mail(4)).unwrap(); // one message pretending to be another
+    let files = w.dir.join("files");
+    let r = w.run(&["show", &id(1), "--save-attachments", files.to_str().unwrap()]);
+    assert!(r.code == 1 && r.err.contains("damaged") && !files.exists());
+    let out = w.dir.join("o.mbox");
+    let r = w.run(&["export", out.to_str().unwrap(), "--json"]);
+    assert!(r.code == 1 && r.json()["count"] == 2 && r.json()["skipped"] == 2, "{}{}", r.out, r.err);
+    let r = w.run(&["reindex", "--json"]);
+    assert!(r.code == 1 && r.json()["count"] == 2 && r.json()["damaged"].as_array().unwrap().len() == 2);
+    assert_eq!(w.ids(&[]), [3, 2]);
+    assert_eq!(w.ok(&["sync", "--json"]).json()["saved"], 2);
+    assert_eq!(w.ids(&["invoice"]), [1]);
+    assert_eq!(w.ok(&["reindex", "--json"]).json()["count"], 4);
+
+    // Labels that were changed on disk are not believed, and come back from Gmail.
+    flip_last_byte(&mail(1).with_extension("meta"));
+    w.ok(&["reindex"]);
+    assert!(w.ids(&["label:work"]).is_empty());
+    w.ok(&["sync"]);
+    assert_eq!(w.ids(&["label:work"]), [1]);
+
+    std::fs::write(w.vault().join("vault.db"), "not a database, but long enough to be read as one".repeat(100)).unwrap();
+    let r = w.run(&["search", "invoice"]);
+    assert!(r.code == 1 && r.err.contains("malote reindex"), "{}", r.err);
+    w.ok(&["reindex"]);
+    assert_eq!(w.ids(&["invoice"]), [1]);
+}
+
+/// vault.json holds the only copy of the locked key, so nothing may write a new one over it.
+#[test]
+fn the_key_is_never_overwritten() {
+    let w = World::ready("key");
+    let file = w.vault().join("vault.json");
+    let good = std::fs::read(&file).unwrap();
+    for bad in ["", "{}", "{\"account\": \"me@gmail.com\"}", "{\"format\": 2}"] {
+        std::fs::write(&file, bad).unwrap();
+        for args in [vec!["auth", "login", "me@gmail.com"], vec!["sync"], vec!["search", "x"], vec!["vault", "password", "--password-stdin"]] {
+            assert_eq!(w.run(&args).code, 1, "{bad} {args:?}");
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), bad);
+    }
+    std::fs::remove_file(&file).unwrap();
+    let r = w.run(&["auth", "login", "me@gmail.com"]);
+    assert!(r.code == 1 && r.err.contains("vault.json is missing") && !file.exists());
+    std::fs::write(&file, good).unwrap();
+    assert_eq!(w.ids(&["invoice"]), [1]);
+
+    // Another vault of the same person has another key, so the two are never mixed.
+    let second = w.dir.join("second");
+    let s = second.to_str().unwrap();
+    w.ok(&["--vault", s, "auth", "login", "me@gmail.com"]);
+    let before = std::fs::read(second.join("vault.json")).unwrap();
+    let r = w.run(&["backup", s]);
+    assert!(r.code == 2 && r.err.contains("different vault"), "{}", r.err);
+    assert_eq!(std::fs::read(second.join("vault.json")).unwrap(), before);
 }
 
 #[test]
@@ -329,7 +534,7 @@ fn sql_is_read_only() {
     for q in [
         "DELETE FROM messages", "DROP TABLE messages", "PRAGMA writable_schema=1", "SELECT 1; DELETE FROM messages",
         "WITH x AS (SELECT 1) DELETE FROM messages", &format!("ATTACH '{path}' AS e"), &format!("VACUUM INTO '{path}'"),
-        &format!("-- SELECT\nVACUUM INTO '{path}'"), "SELECT load_extension('x')", "SELECT nope", "", "SELECT",
+        &format!("-- SELECT\nVACUUM INTO '{path}'"), "SELECT load_extension('x')", "SELECT sqlcipher_export('main')", "SELECT sqlcipher_export('e')", "PRAGMA rekey='x'", "SELECT nope", "", "SELECT",
     ] {
         let r = w.run(&["query", q]);
         assert_eq!(r.code, 2, "{q}: {}{}", r.out, r.err);
@@ -364,7 +569,7 @@ fn recovery_without_google() {
     assert_eq!(w.ok(&["--vault", c, "sync", "--json"]).json()["saved"], 0);
 
     // Files without label data (from other tools) are still usable.
-    std::fs::remove_file(find(&copy, &format!("{}.json", id(1))).unwrap()).unwrap();
+    std::fs::remove_file(find(&copy, &format!("{}.meta", id(1))).unwrap()).unwrap();
     w.ok(&["--vault", c, "reindex"]);
     assert_eq!(w.ids(&["invoice", "--vault", c]), [1]);
 

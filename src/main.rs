@@ -3,6 +3,7 @@
 mod auth;
 mod cli;
 mod commands;
+mod crypt;
 mod error;
 mod imap;
 mod parse;
@@ -11,14 +12,14 @@ mod store;
 mod sync;
 
 use clap::Parser;
-use cli::{Auth, Cli, Command};
+use cli::{Auth, Cli, Command, VaultCommand};
 use commands::Output;
 use error::{usage, Error, Kind, Result};
 use serde_json::json;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use store::Vault;
+use store::{KeyPlace, Vault};
 
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
@@ -64,7 +65,7 @@ fn vault_dir(flag: Option<PathBuf>) -> Result<PathBuf> {
     Ok(std::path::absolute(dir)?)
 }
 
-/// The output, and an error to report after it (only for a sync that stopped early).
+/// The output, and an error to report after it, for work that was done only in part.
 fn run(cli: Cli) -> Result<(Output, Option<Error>)> {
     let v = Vault::new(vault_dir(cli.vault)?);
     let out = match cli.command {
@@ -72,10 +73,11 @@ fn run(cli: Cli) -> Result<(Output, Option<Error>)> {
         Command::Auth(Auth::Status { check }) => status(&v, check)?,
         Command::Auth(Auth::Logout) => {
             let account = account(&v)?;
-            let removed = auth::keychain::delete(&account)?;
+            let removed = auth::keychain::delete(auth::keychain::GMAIL, &account)?;
             let text = if removed { "Password removed. Your saved mail is still here." } else { "There was no saved password." };
             Output { text: format!("{text}\n"), json: json!({ "account": account, "removed": removed }) }
         }
+        Command::Vault(c) => vault(&v, c)?,
         Command::Sync { gmail_query, max_mb, refresh_labels } => {
             let account = account(&v)?;
             let password = auth::load(&account)?;
@@ -94,77 +96,153 @@ fn run(cli: Cli) -> Result<(Output, Option<Error>)> {
         Command::Query { sql, limit, timeout } => commands::sql(&v, &sql, limit, timeout)?,
         Command::Schema => commands::schema(),
         Command::Fields => commands::fields(),
-        Command::Export { file, query, last } => commands::export(&v, &file, &query, last.last)?,
+        Command::Export { file, query, last, eml } => return commands::export(&v, &file, &query, last.last, eml),
         Command::Backup { folder } => commands::backup(&v, &folder)?,
-        Command::Reindex => {
-            let _lock = v.lock()?;
-            let count = v.reindex(|n, all| eprintln!("  {n} of {all}"))?;
-            Output { text: format!("Indexed {count} messages.\n"), json: json!({ "count": count }) }
-        }
+        Command::Reindex => return commands::reindex(&v),
         Command::Help { command } => commands::help(&command)?,
     };
     Ok((out, None))
 }
 
 fn account(v: &Vault) -> Result<String> {
-    v.account().ok_or_else(|| Error::new(Kind::Auth, "not logged in. Run 'malote auth login'."))
+    v.account()?.ok_or_else(|| Error::new(Kind::Auth, "not logged in. Run 'malote auth login'."))
+}
+
+/// One line of standard input, without the line break.
+fn line() -> Result<String> {
+    let mut s = String::new();
+    std::io::stdin().lock().read_line(&mut s)?;
+    Ok(s.trim_end_matches(['\r', '\n']).to_string())
+}
+
+/// Ask for a secret without showing it.
+fn secret(question: &str, stdin: bool) -> Result<String> {
+    if stdin {
+        return line();
+    }
+    rpassword::prompt_password(question)
+        .map_err(|e| usage(format!("cannot ask for a password here ({e}). Use --password-stdin.")))
+}
+
+fn new_vault_password(stdin: bool) -> Result<String> {
+    if stdin {
+        return line();
+    }
+    eprintln!("Choose a vault password. It encrypts the saved mail and opens your backups.\n\
+               Nobody can recover it, so keep it in a safe place, such as a password manager.");
+    for _ in 0..3 {
+        let p = secret("New vault password (hidden): ", false)?;
+        if let Err(e) = crypt::check_new_password(&p) {
+            eprintln!("{e}");
+        } else if secret("The same again: ", false)? != p {
+            eprintln!("They are not the same.");
+        } else {
+            return Ok(p);
+        }
+    }
+    Err(usage("no vault password was chosen"))
+}
+
+fn place(v: &Vault) -> Result<&'static str> {
+    Ok(match v.key_place()? {
+        KeyPlace::Env => auth::ENV_VAULT_PASSWORD,
+        KeyPlace::Keychain => auth::keychain::NAME,
+        KeyPlace::Locked => "locked",
+    })
 }
 
 fn login(v: &Vault, email: Option<String>, stdin: bool) -> Result<Output> {
     let env = auth::from_env();
-    if !auth::keychain::AVAILABLE && env.is_none() {
-        let m = format!("saving passwords needs macOS for now. Set {} instead and run this again.", auth::ENV_PASSWORD);
+    if !auth::keychain::available() && (env.is_none() || auth::vault_password_from_env().is_none()) {
+        let m = format!("saving passwords needs macOS for now. Set {} and {} instead and run this again.",
+            auth::ENV_PASSWORD, auth::ENV_VAULT_PASSWORD);
         return Err(Error::new(Kind::Auth, m));
     }
-    let line = || -> Result<String> {
-        let mut s = String::new();
-        std::io::stdin().lock().read_line(&mut s)?;
-        Ok(s.trim().to_string())
-    };
     let email = match email {
-        Some(e) => e.trim().to_string(),
+        Some(e) => e,
         None => {
             eprint!("Gmail address: ");
             line()?
         }
     };
+    let email = email.trim().to_string();
     if !email.contains('@') {
         return Err(usage("that is not an email address"));
     }
-    if v.account().is_some_and(|a| !a.eq_ignore_ascii_case(&email)) {
-        v.set_account(&email)?; // explains that the vault belongs to someone else
-    }
+    v.check_account(&email)?;
     let password = match env {
         Some(p) => p,
-        None if stdin => line()?,
-        None => rpassword::prompt_password("App password (hidden): ")
-            .map_err(|e| usage(format!("cannot ask for the password here ({e}). Use --password-stdin.")))?,
+        None => secret("App password (hidden): ", stdin)?,
     };
     let password = auth::normalize(&password)?;
     imap::Client::login(&email, &password)?.logout();
-    v.set_account(&email)?;
-    let place = if auth::from_env().is_some() {
+    if v.account()?.is_none() {
+        match auth::vault_password_from_env() {
+            Some(p) => v.create(&email, &p)?,
+            None => {
+                v.create(&email, &new_vault_password(stdin)?)?;
+                v.remember_key()?;
+            }
+        }
+    }
+    let stored = if auth::from_env().is_some() {
         auth::ENV_PASSWORD
     } else {
-        auth::keychain::save(&email, &password)?;
+        auth::keychain::save(auth::keychain::GMAIL, &email, &password)?;
         auth::keychain::NAME
     };
-    let text = format!("Logged in as {email}. Password in: {place}.\nNext: malote sync\n");
-    Ok(Output { text, json: json!({ "account": email, "stored_in": place }) })
+    let key = place(v)?;
+    let next = if key == "locked" { "malote vault unlock" } else { "malote sync" };
+    let text = format!("Logged in as {email}. Password in: {stored}.\nNext: {next}\n");
+    Ok(Output { text, json: json!({ "account": email, "stored_in": stored, "vault_key_in": key }) })
 }
 
 fn status(v: &Vault, check: bool) -> Result<Output> {
     let account = account(v)?;
-    let place = if auth::from_env().is_some() { auth::ENV_PASSWORD } else { auth::keychain::NAME };
+    let stored = if auth::from_env().is_some() { auth::ENV_PASSWORD } else { auth::keychain::NAME };
     let password = auth::load(&account)?;
     if check {
         imap::Client::login(&account, &password)?.logout();
     }
+    let key = place(v)?;
     let note = if check { "Gmail accepts it." } else { "Not checked with Gmail; use --check." };
     Ok(Output {
-        text: format!("Account:  {account}\nPassword: {place}. {note}\nVault:    {}\n", v.dir.display()),
-        json: json!({ "account": account, "password_in": place, "checked": check, "vault": v.dir }),
+        text: format!("Account:   {account}\nPassword:  {stored}. {note}\nVault:     {}\nVault key: {key}\n", v.dir.display()),
+        json: json!({ "account": account, "password_in": stored, "vault_key_in": key, "checked": check, "vault": v.dir }),
     })
+}
+
+fn vault(v: &Vault, c: VaultCommand) -> Result<Output> {
+    let dir = v.dir.display();
+    match c {
+        VaultCommand::Unlock { password_stdin } => {
+            if !auth::keychain::available() {
+                let m = format!("there is no keychain to keep the key in. Set {} instead.", auth::ENV_VAULT_PASSWORD);
+                return Err(Error::new(Kind::Auth, m));
+            }
+            account(v)?;
+            v.unlock(&secret("Vault password (hidden): ", password_stdin)?)?;
+            v.remember_key()?;
+            Ok(Output {
+                text: format!("Unlocked {dir}. The key is in the {}.\n", auth::keychain::NAME),
+                json: json!({ "vault": v.dir, "vault_key_in": auth::keychain::NAME }),
+            })
+        }
+        VaultCommand::Lock => {
+            let removed = v.forget_key()?;
+            let text = if removed { "Locked. Run 'malote vault unlock' to read the mail again." } else { "It was locked already." };
+            Ok(Output { text: format!("{text}\n"), json: json!({ "vault": v.dir, "removed": removed }) })
+        }
+        VaultCommand::Password { password_stdin } => {
+            v.check_key()?;
+            let _lock = v.lock()?;
+            v.set_password(&new_vault_password(password_stdin)?)?;
+            Ok(Output {
+                text: "Password changed. Backups keep the old one until the next 'malote backup'.\n".into(),
+                json: json!({ "vault": v.dir, "changed": true }),
+            })
+        }
+    }
 }
 
 #[cfg(test)]

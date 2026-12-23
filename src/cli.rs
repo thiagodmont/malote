@@ -11,12 +11,13 @@ use std::path::PathBuf;
     about = "Back up Gmail to your own computer and search it offline.",
     long_about = "Back up Gmail to your own computer and search it offline.\n\n\
         malote only reads your mailbox: it has no code to send, change or delete mail.\n\
+        The saved mail is encrypted with a password you choose.\n\
         Everything except 'auth login' and 'sync' works offline.",
     disable_help_subcommand = true,
     after_help = "Start here:\n  malote auth login\n  malote sync\n  malote search 'from:amazon invoice'\n\n\
         Agents: run 'malote help --json' for every command, flag, example and exit code.\n\
-        Data goes to stdout and messages to stderr. Exit codes: 0 ok, 1 failed, 2 usage, 3 auth,\n\
-        4 not found, 5 sync incomplete."
+        Data goes to stdout and messages to stderr. Exit codes: 0 ok, 1 failed, 2 usage,\n\
+        3 login needed or vault locked, 4 not found, 5 sync incomplete."
 )]
 pub struct Cli {
     /// Folder that holds the mail [default: MALOTE_DIR, or ~/malote]
@@ -41,6 +42,10 @@ pub enum Command {
     /// Log in, log out, or check the login
     #[command(subcommand)]
     Auth(Auth),
+
+    /// Unlock or lock the saved mail, or change its password
+    #[command(subcommand)]
+    Vault(VaultCommand),
 
     /// Download new mail
     #[command(
@@ -160,22 +165,28 @@ pub enum Command {
     #[command(after_help = "Examples:\n  malote fields\n  malote fields --json\n\nJSON: {fields: [{name, kind, help, examples}]}")]
     Fields,
 
-    /// Write matching messages to an mbox file, for other mail apps
-    #[command(after_help = "Examples:\n  malote export work.mbox 'label:work'\n  malote export all.mbox\n\nJSON: {file, count}")]
+    /// Write matching messages to an mbox file or a folder, for other mail apps
+    #[command(after_help = "Examples:\n  malote export work.mbox 'label:work'\n  malote export all.mbox\n  malote export ./mail --eml\n\n\
+        The exported mail is not encrypted, so that other programs can open it.\n\
+        Messages that cannot be opened are left out, and the exit code is then 1.\nJSON: {file, count, skipped}")]
     Export {
-        /// File to create. It must not exist yet
+        /// File to create, or folder with --eml. It must not exist yet
         file: PathBuf,
         /// Which messages, in the same syntax as 'malote search'
         #[arg(default_value = "", allow_hyphen_values = true)]
         query: String,
         #[command(flatten)]
         last: Last,
+        /// Create a folder with one .eml file per message, instead of one mbox file
+        #[arg(long)]
+        eml: bool,
     },
 
     /// Copy the vault to another folder or drive
     #[command(after_help = "Examples:\n  malote backup /Volumes/USB/mail\n\n\
         Only new and changed files are copied, and nothing is ever deleted from the copy.\n\
-        The copy is a normal vault: malote --vault /Volumes/USB/mail search ...\nJSON: {folder, copied}")]
+        The copy is a normal vault: malote --vault /Volumes/USB/mail search ...\n\
+        It is encrypted too. On another computer, open it with 'vault unlock' and the vault password.\nJSON: {folder, copied}")]
     Backup {
         /// Destination folder. Its parent must exist
         folder: PathBuf,
@@ -183,7 +194,8 @@ pub enum Command {
 
     /// Rebuild the index from the saved files, offline
     #[command(after_help = "Examples:\n  malote reindex\n\n\
-        Use it if vault.db is lost or damaged, or after deleting message files by hand.\nJSON: {count}")]
+        Use it if vault.db is lost or damaged, or after deleting message files by hand.\n\
+        Damaged files are left out, and the exit code is then 1.\nJSON: {count, damaged}")]
     Reindex,
 
     /// Explain a command. With --json, describe all of them for an agent
@@ -202,19 +214,22 @@ pub enum Auth {
             2-Step Verification does not get in the way: it is what lets you create an app password,\n\
             and Gmail never asks for a code after that.\n\
             1. Open https://myaccount.google.com/apppasswords and create one named malote\n\
-            2. Run this command and paste the 16 letters. They are not shown while you paste",
+            2. Run this command and paste the 16 letters. They are not shown while you paste\n\
+            3. The first time, choose a vault password. It encrypts the saved mail, and opens your\n\
+            \x20  backups on another computer. Nobody can recover it, so keep it in a safe place",
         after_help = "Examples:\n  malote auth login me@gmail.com\n  malote auth login me@gmail.com --password-stdin\n\n\
-            This is the only command that asks questions.\nJSON: {account, stored_in}"
+            Only this command and 'malote vault' ask questions.\nJSON: {account, stored_in, vault_key_in}"
     )]
     Login {
         /// Gmail address. Asked for if missing
         email: Option<String>,
-        /// Read the app password from standard input, for scripts and password managers
+        /// Read the app password from standard input, for scripts and password managers. The vault
+        /// password goes on the second line, if this is the first login
         #[arg(long, requires = "email")]
         password_stdin: bool,
     },
     /// Show which account is set up
-    #[command(after_help = "Examples:\n  malote auth status\n  malote auth status --check\n\nJSON: {account, password_in, checked}")]
+    #[command(after_help = "Examples:\n  malote auth status\n  malote auth status --check\n\nJSON: {account, password_in, vault_key_in, checked, vault}")]
     Status {
         /// Also log in to Gmail to see if the password still works
         #[arg(long)]
@@ -223,6 +238,37 @@ pub enum Auth {
     /// Remove the password from the Keychain. Saved mail is kept
     #[command(after_help = "Examples:\n  malote auth logout\n\nJSON: {account, removed}")]
     Logout,
+}
+
+#[derive(Subcommand)]
+pub enum VaultCommand {
+    /// Open the saved mail with its password, and keep the key in the Keychain
+    #[command(
+        long_about = "Open the saved mail with its password, and keep the key in the Keychain.\n\n\
+            Needed once on a new computer, for a backup, or after 'malote vault lock'. After that\n\
+            other commands work without the password.",
+        after_help = "Examples:\n  malote vault unlock\n  malote vault unlock --password-stdin\n\nJSON: {vault, vault_key_in}"
+    )]
+    Unlock {
+        /// Read the vault password from standard input
+        #[arg(long)]
+        password_stdin: bool,
+    },
+    /// Remove the key from the Keychain. The password is then needed to read the mail
+    #[command(after_help = "Examples:\n  malote vault lock\n\nJSON: {vault, removed}")]
+    Lock,
+    /// Choose a new vault password
+    #[command(
+        long_about = "Choose a new vault password.\n\n\
+            While the vault is unlocked the old password is not needed, so this also helps if you\n\
+            forgot it. A backup keeps the old password until the next 'malote backup' to it.",
+        after_help = "Examples:\n  malote vault password\n  malote vault password --password-stdin\n\nJSON: {vault, changed}"
+    )]
+    Password {
+        /// Read the new password from standard input
+        #[arg(long)]
+        password_stdin: bool,
+    },
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug)]
