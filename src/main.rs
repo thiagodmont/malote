@@ -385,18 +385,26 @@ mod tests {
         assert!(commands >= 20, "only {commands} commands");
     }
 
-    /// Agents copy what the skill shows, so its commands and queries must work.
+    /// Agents copy what the skills show, so their commands and queries must work.
     #[test]
-    fn the_skill_is_true() {
+    fn the_skills_are_true() {
         let skill = include_str!("../skills/malote/SKILL.md");
-        let mut commands = 0;
-        for block in skill.split("```sh\n").skip(1) {
-            for line in block.split("```").next().unwrap().lines() {
-                let line = line.split("  #").next().unwrap().trim_end();
-                let parsed = Cli::try_parse_from(split(line)).unwrap_or_else(|x| panic!("{line}\n{x}"));
-                assert!(parsed.json, "{line} must show --json");
-                commands += 1;
+        let act = include_str!("../skills/malote-act/SKILL.md");
+        for (text, at_least) in [(skill, 6), (act, 3)] {
+            let mut commands = 0;
+            for block in text.split("```sh\n").skip(1) {
+                for line in block.split("```").next().unwrap().lines() {
+                    let line = line.split("  #").next().unwrap().trim_end();
+                    let args = split(line);
+                    let parsed = Cli::try_parse_from(&args).unwrap_or_else(|x| panic!("{line}\n{x}"));
+                    assert!(parsed.json, "{line} must show --json");
+                    if args[1] == "search" {
+                        query::parse(&args[2]).unwrap_or_else(|x| panic!("{line}\n{x}"));
+                    }
+                    commands += 1;
+                }
             }
+            assert!(commands >= at_least, "only {commands} commands");
         }
         let table = skill.split("| Query | Finds |").nth(1).unwrap().split("\n\n").next().unwrap();
         let cells = table.lines().filter_map(|l| l.strip_prefix("| `")?.split(" | ").next());
@@ -404,7 +412,7 @@ mod tests {
         for q in &queries {
             query::parse(q).unwrap_or_else(|x| panic!("{q}\n{x}"));
         }
-        assert!(commands >= 6 && queries.len() >= 18, "{commands} commands, {} queries", queries.len());
+        assert!(queries.len() >= 18, "only {} queries", queries.len());
         let version = env!("CARGO_PKG_VERSION");
         assert!(skill.contains(&format!("covers {version};")), "check the skill against {version}, then change its version");
     }

@@ -45,6 +45,7 @@ cargo clippy --all-targets
 | `src/touch.rs`, `touchid/`, `build.rs` | Touch ID: the Swift part that talks to the security chip |
 | `tests/cli.rs` | Runs the program against a fake Gmail. `World::screen` presses keys and returns the screen |
 | `skills/malote/` | The skill that teaches other agents to use malote |
+| `skills/malote-act/` | The skill that works out what an email needs, and proposes what to do |
 | `scripts/` | What the release workflow runs. All of it also works on your computer |
 
 Rules:
@@ -64,7 +65,8 @@ Rules:
 - Text reaches the terminal screen only through `Row::put`, which drops control characters.
 - A sync may be stopped at any moment, also by quitting the screen. `Vault::read` repairs a half-done write.
 - User input reaches SQL only as parameters.
-- When a command, field or exit code changes, update `skills/malote/SKILL.md` too. A test runs its examples.
+- When a command, field or exit code changes, update `skills/malote/SKILL.md` too, and `skills/malote-act/SKILL.md` if it
+  uses it. A test runs their examples.
 - Every command needs examples and a `JSON:` line in its help. A test checks this and runs the examples.
 - If the database layout changes, raise `VERSION` in `src/store.rs`. If the files change, raise `FORMAT`.
 - Think twice before adding a dependency, and write its reason in `Cargo.toml`.
