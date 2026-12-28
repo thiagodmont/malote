@@ -116,7 +116,7 @@ npx skills add thiagodmont/malote
 Then ask in your own words: "how much did I pay for hosting in November?" or "did Ana answer about the contract?".
 
 [A second skill](skills/malote-act/SKILL.md), `malote-act`, comes with it and helps you do something about an email:
-"review the slow queries in the last PlanetScale report", "what should I do about this bill?" or "which unread emails need
+"review the slow queries in the last database report", "what should I do about this bill?" or "which unread emails need
 an answer?". It checks the email against your code, earlier emails or the service's own tools, asks what only you can
 answer, and proposes what to do. It does only what you pick.
 
