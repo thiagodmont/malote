@@ -390,16 +390,23 @@ mod tests {
     fn the_skills_are_true() {
         let skill = include_str!("../skills/malote/SKILL.md");
         let act = include_str!("../skills/malote-act/SKILL.md");
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(store::SCHEMA).unwrap();
         for (text, at_least) in [(skill, 6), (act, 3)] {
             let mut commands = 0;
             for block in text.split("```sh\n").skip(1) {
                 for line in block.split("```").next().unwrap().lines() {
                     let line = line.split("  #").next().unwrap().trim_end();
-                    let args = split(line);
-                    let parsed = Cli::try_parse_from(&args).unwrap_or_else(|x| panic!("{line}\n{x}"));
+                    let parsed = Cli::try_parse_from(split(line)).unwrap_or_else(|x| panic!("{line}\n{x}"));
                     assert!(parsed.json, "{line} must show --json");
-                    if args[1] == "search" {
-                        query::parse(&args[2]).unwrap_or_else(|x| panic!("{line}\n{x}"));
+                    match parsed.command {
+                        Command::Search { query, .. } | Command::Stats { query, .. } => {
+                            query::parse(&query).unwrap_or_else(|x| panic!("{line}\n{x}"));
+                        }
+                        Command::Query { sql, .. } => {
+                            db.prepare(&sql).unwrap_or_else(|x| panic!("{line}\n{x}"));
+                        }
+                        _ => {}
                     }
                     commands += 1;
                 }

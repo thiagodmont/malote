@@ -55,11 +55,12 @@ Count first, and then list only what you need to judge them:
 
 ```sh
 malote stats 'label:unread' --last 3d --by from --json
-malote query "SELECT m.id, m.from_email, m.subject FROM messages m JOIN labels l ON l.message_id = m.id WHERE l.label = 'Unread' AND m.date > unixepoch('now', '-3 days') AND m.from_email <> 'notifications@github.com' ORDER BY m.date DESC LIMIT 100" --json
+malote query "SELECT m.id, m.from_email, m.subject FROM messages m JOIN labels l ON l.message_id = m.id WHERE l.label = 'Unread' AND m.date > unixepoch('now', '-3 days') AND m.from_email <> 'notifications@github.com' ORDER BY m.date DESC" --json --limit 100
 ```
 
-Leave the senders that write a lot, such as GitHub, out of the list and judge each as a group. Open an email only when you
-can't tell without it.
+`more: true` means that some are missing: raise `--limit`, or say how many you didn't look at. Don't write `LIMIT` in the
+SQL, because it hides that. Leave the senders that write a lot, such as GitHub, out of the list and judge each as a group.
+Open an email only when you can't tell without it.
 Keep each result short, and don't write mail to a file: your tools may save long results on the disk, where the mail is no
 longer encrypted.
 
